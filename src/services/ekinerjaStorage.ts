@@ -78,22 +78,40 @@ function normalizeSettings(settings?: Partial<InstansiSettings>): InstansiSettin
   };
 }
 
+function dedupeById<T>(items: T[], getId: (item: T) => string | undefined): T[] {
+  const map = new Map<string, T>();
+  for (const item of items) {
+    const id = getId(item);
+    if (id) map.set(id, item);
+  }
+  return Array.from(map.values());
+}
+
 export function normalizeDatabase(raw?: Partial<EkinerjaDatabase> | null): EkinerjaDatabase {
   const base = structuredClone(INITIAL_EKINERJA_DB);
   if (!raw) return base;
   return {
-    users: Array.isArray(raw.users) && raw.users.length ? raw.users : base.users,
-    rhk: Array.isArray(raw.rhk) ? raw.rhk : base.rhk,
+    users:
+      Array.isArray(raw.users) && raw.users.length
+        ? dedupeById(raw.users, (u) => u.ID_User)
+        : base.users,
+    rhk: Array.isArray(raw.rhk) ? dedupeById(raw.rhk, (r) => r.ID_RHK) : base.rhk,
     realisasi: Array.isArray(raw.realisasi)
-      ? raw.realisasi.map((item, idx) => ({
+      ? dedupeById(raw.realisasi, (l) => l.ID_Laporan).map((item, idx) => ({
           ...item,
           Urutan: item.Urutan ?? idx + 1,
         }))
       : base.realisasi,
-    attachments: Array.isArray(raw.attachments) ? raw.attachments : [],
-    finalizedReports: Array.isArray(raw.finalizedReports) ? raw.finalizedReports : [],
-    orders: Array.isArray(raw.orders) ? raw.orders : base.orders,
-    messages: Array.isArray(raw.messages) ? raw.messages : [],
+    attachments: Array.isArray(raw.attachments)
+      ? dedupeById(raw.attachments, (a) => a.ID_Lampiran)
+      : [],
+    finalizedReports: Array.isArray(raw.finalizedReports)
+      ? dedupeById(raw.finalizedReports, (f) => f.ID_Final)
+      : [],
+    orders: Array.isArray(raw.orders) ? dedupeById(raw.orders, (o) => o.ID_Order) : base.orders,
+    messages: Array.isArray(raw.messages)
+      ? dedupeById(raw.messages, (m) => m.ID_Pesan)
+      : [],
     settings: normalizeSettings(raw.settings),
   };
 }

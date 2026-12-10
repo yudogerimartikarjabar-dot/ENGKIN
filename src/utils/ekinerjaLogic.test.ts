@@ -51,6 +51,7 @@ import {
   filterAsramaRecommendations,
   getRecommendationsForRhk,
 } from './asramaRecommendations';
+import { hydrateAuthUsersFromList, listAllUsers } from '../db/authServer';
 import { MasterRHK, RealisasiKinerja } from '../types/ekinerja';
 
 const sampleRhk: MasterRHK[] = [
@@ -754,5 +755,30 @@ test('prepareSupabaseUserRows emits uniform non-null keys (no omitted password_h
   assert.equal(rows.find((r) => r.id_user === 'USR-ADMIN-01')?.password_hash, 'salt:hashadmin');
   assert.equal(rows.find((r) => r.id_user === 'USR-002')?.password_hash, '');
 });
+
+test('hydrateAuthUsersFromList and listAllUsers deduplicate USR-002 when username changes', () => {
+  hydrateAuthUsersFromList([
+    {
+      ID_User: 'USR-002',
+      Username: 'yudo geri',
+      Nama_Lengkap: 'Yudo Geri Martikar',
+      NIP: '198612152026221001',
+      Jabatan: 'Wali Asrama',
+      Unit_Kerja: 'Sekolah Rakyat',
+      Role: 'Pegawai',
+      Is_Active: true,
+      Paket_Sewa: 'Bulanan',
+      Nama_Penilai: '',
+      NIP_Penilai: '',
+      Jabatan_Penilai: '',
+    },
+  ]);
+
+  const users = listAllUsers();
+  const usr002Matches = users.filter((u) => u.ID_User === 'USR-002');
+  assert.equal(usr002Matches.length, 1);
+  assert.equal(usr002Matches[0].Username, 'yudo geri');
+});
+
 
 

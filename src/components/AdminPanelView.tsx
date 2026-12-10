@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Building2,
   CalendarPlus,
@@ -54,6 +54,14 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   const [adminSubTab, setAdminSubTab] = useState<'users' | 'billing' | 'messages' | 'payment_info'>(
     'users',
   );
+
+  const uniqueUsersList = useMemo(() => {
+    const byId = new Map<string, UserProfile>();
+    for (const u of usersList) {
+      if (u?.ID_User) byId.set(u.ID_User, u);
+    }
+    return Array.from(byId.values());
+  }, [usersList]);
 
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -647,7 +655,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
               <div className="flex items-center gap-2">
                 <Users className="w-4 h-4 text-blue-900" aria-hidden="true" />
                 <h3 className="text-sm font-extrabold text-slate-900">
-                  Daftar Akun Terdaftar ({usersList.length})
+                  Daftar Akun Terdaftar ({uniqueUsersList.length})
                 </h3>
               </div>
               <span className="text-xs text-slate-500">
@@ -656,7 +664,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
             </div>
 
             <div className="space-y-3">
-              {usersList.map((u) => {
+              {uniqueUsersList.map((u) => {
                 const sub = checkAccountSubscriptionStatus(u);
                 const isAdmin = u.Role === 'Admin';
                 return (

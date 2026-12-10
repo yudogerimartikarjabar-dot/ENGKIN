@@ -97,18 +97,34 @@ export function hydrateAuthUsersFromList(
 ): void {
   ensureInitialSeedUsers();
   for (const u of users) {
-    const key = u.Username.toLowerCase();
+    if (!u?.ID_User) continue;
+    const key = (u.Username || u.ID_User).trim().toLowerCase();
+    let carriedHash = hashesById?.[u.ID_User] || '';
+    for (const [oldKey, rec] of memoryUsers.entries()) {
+      if (rec.profile.ID_User === u.ID_User) {
+        if (!carriedHash && rec.passwordHash) {
+          carriedHash = rec.passwordHash;
+        }
+        if (oldKey !== key) {
+          memoryUsers.delete(oldKey);
+        }
+      }
+    }
     const existing = memoryUsers.get(key);
     memoryUsers.set(key, {
       profile: { ...u },
-      passwordHash: hashesById?.[u.ID_User] || existing?.passwordHash || '',
+      passwordHash: carriedHash || existing?.passwordHash || '',
     });
   }
 }
 
 export function listAllUsers(): UserProfile[] {
   ensureInitialSeedUsers();
-  return Array.from(memoryUsers.values()).map((r) => ({ ...r.profile }));
+  const byId = new Map<string, UserProfile>();
+  for (const rec of memoryUsers.values()) {
+    byId.set(rec.profile.ID_User, { ...rec.profile });
+  }
+  return Array.from(byId.values());
 }
 
 export function findUserByUsername(username: string): StoredUserRecord | null {
