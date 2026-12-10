@@ -1,0 +1,6 @@
+{
+  "name": "E-Kinerja & SKP Digital",
+  "description": "Sistem Pelaporan Kinerja Harian, SKP Digital, Asisten AI Multimodal & Verifikasi Bukti Dukung Pegawai Terpadu.",
+  "requestFramePermissions": ["camera", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

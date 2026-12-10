@@ -1,0 +1,363 @@
+import {
+  AdminMessage,
+  AnalyzedAttachment,
+  EkinerjaDatabase,
+  FinalizedReportRecord,
+  InstansiSettings,
+  MasterRHK,
+  OrderInvoice,
+  RealisasiKinerja,
+  UserProfile,
+} from '../types/ekinerja';
+import { INITIAL_EKINERJA_DB } from '../utils/seedData';
+import { mergeImportedRhkList } from '../utils/ekinerjaLogic';
+
+const DB_STORAGE_KEY = 'ekinerja_digital_saas_db_v3';
+const LEGACY_DB_STORAGE_KEY = 'ekinerja_digital_personal_db_v2';
+
+// Kept strictly in memory (never localStorage/sessionStorage) per security guidelines
+let inMemoryAuthToken: string | null = null;
+
+export function setAuthToken(token: string | null): void {
+  inMemoryAuthToken = token ? token.trim() : null;
+}
+
+export function getAuthToken(): string | null {
+  return inMemoryAuthToken;
+}
+
+export function getAuthHeaders(): Record<string, string> {
+  return inMemoryAuthToken ? { Authorization: `Bearer ${inMemoryAuthToken}` } : {};
+}
+
+function normalizeSettings(settings?: Partial<InstansiSettings>): InstansiSettings {
+  return {
+    ...INITIAL_EKINERJA_DB.settings,
+    ...settings,
+    PAPER_SIZE: settings?.PAPER_SIZE || 'A4',
+    PAPER_ORIENTATION: settings?.PAPER_ORIENTATION || 'portrait',
+    PAPER_MARGIN_MM:
+      typeof settings?.PAPER_MARGIN_MM === 'number' && settings.PAPER_MARGIN_MM >= 5
+        ? settings.PAPER_MARGIN_MM
+        : 15,
+    OFFICE_CONTACT_NAME:
+      settings?.OFFICE_CONTACT_NAME || INITIAL_EKINERJA_DB.settings.OFFICE_CONTACT_NAME,
+    OFFICE_CONTACT_PHONE:
+      settings?.OFFICE_CONTACT_PHONE || INITIAL_EKINERJA_DB.settings.OFFICE_CONTACT_PHONE,
+    OFFICE_CONTACT_EMAIL:
+      settings?.OFFICE_CONTACT_EMAIL || INITIAL_EKINERJA_DB.settings.OFFICE_CONTACT_EMAIL,
+    PAYMENT_BANK_NAME:
+      settings?.PAYMENT_BANK_NAME || INITIAL_EKINERJA_DB.settings.PAYMENT_BANK_NAME,
+    PAYMENT_ACCOUNT_NUMBER:
+      settings?.PAYMENT_ACCOUNT_NUMBER || INITIAL_EKINERJA_DB.settings.PAYMENT_ACCOUNT_NUMBER,
+    PAYMENT_ACCOUNT_HOLDER:
+      settings?.PAYMENT_ACCOUNT_HOLDER || INITIAL_EKINERJA_DB.settings.PAYMENT_ACCOUNT_HOLDER,
+    PAYMENT_EWALLET:
+      settings?.PAYMENT_EWALLET || INITIAL_EKINERJA_DB.settings.PAYMENT_EWALLET,
+    PAYMENT_NOTES:
+      settings?.PAYMENT_NOTES || INITIAL_EKINERJA_DB.settings.PAYMENT_NOTES,
+    MONTHLY_PRICE_IDR:
+      typeof settings?.MONTHLY_PRICE_IDR === 'number' && settings.MONTHLY_PRICE_IDR >= 1000
+        ? settings.MONTHLY_PRICE_IDR
+        : INITIAL_EKINERJA_DB.settings.MONTHLY_PRICE_IDR,
+    SUPABASE_AUTO_SYNC: settings?.SUPABASE_AUTO_SYNC ?? true,
+    SUPABASE_LAST_SYNC_AT: settings?.SUPABASE_LAST_SYNC_AT || '',
+    GEOTAG_LOGO_BASE64: settings?.GEOTAG_LOGO_BASE64 || '',
+    GEOTAG_LABEL: settings?.GEOTAG_LABEL || INITIAL_EKINERJA_DB.settings.GEOTAG_LABEL,
+    GEOTAG_POSITION: settings?.GEOTAG_POSITION || 'bottom-left',
+    GEOTAG_SHOW_LOGO: settings?.GEOTAG_SHOW_LOGO ?? true,
+    GEOTAG_SHOW_COORDS: settings?.GEOTAG_SHOW_COORDS ?? true,
+    GEOTAG_SHOW_TIMESTAMP: settings?.GEOTAG_SHOW_TIMESTAMP ?? true,
+    GOOGLE_DRIVE_LINKS: Array.isArray(settings?.GOOGLE_DRIVE_LINKS)
+      ? settings.GOOGLE_DRIVE_LINKS
+      : INITIAL_EKINERJA_DB.settings.GOOGLE_DRIVE_LINKS,
+    ACTIVE_DRIVE_ID:
+      settings?.ACTIVE_DRIVE_ID ||
+      (Array.isArray(settings?.GOOGLE_DRIVE_LINKS) && settings.GOOGLE_DRIVE_LINKS[0]?.id) ||
+      INITIAL_EKINERJA_DB.settings.ACTIVE_DRIVE_ID,
+  };
+}
+
+export function normalizeDatabase(raw?: Partial<EkinerjaDatabase> | null): EkinerjaDatabase {
+  const base = structuredClone(INITIAL_EKINERJA_DB);
+  if (!raw) return base;
+  return {
+    users: Array.isArray(raw.users) && raw.users.length ? raw.users : base.users,
+    rhk: Array.isArray(raw.rhk) ? raw.rhk : base.rhk,
+    realisasi: Array.isArray(raw.realisasi)
+      ? raw.realisasi.map((item, idx) => ({
+          ...item,
+          Urutan: item.Urutan ?? idx + 1,
+        }))
+      : base.realisasi,
+    attachments: Array.isArray(raw.attachments) ? raw.attachments : [],
+    finalizedReports: Array.isArray(raw.finalizedReports) ? raw.finalizedReports : [],
+    orders: Array.isArray(raw.orders) ? raw.orders : base.orders,
+    messages: Array.isArray(raw.messages) ? raw.messages : [],
+    settings: normalizeSettings(raw.settings),
+  };
+}
+
+export function loadDatabase(): EkinerjaDatabase {
+  try {
+    const raw =
+      localStorage.getItem(DB_STORAGE_KEY) || localStorage.getItem(LEGACY_DB_STORAGE_KEY);
+    if (!raw) {
+      const cloned = structuredClone(INITIAL_EKINERJA_DB);
+      localStorage.setItem(DB_STORAGE_KEY, JSON.stringify(cloned));
+      return cloned;
+    }
+    const parsed = JSON.parse(raw) as Partial<EkinerjaDatabase>;
+    const normalized = normalizeDatabase(parsed);
+    localStorage.setItem(DB_STORAGE_KEY, JSON.stringify(normalized));
+    return normalized;
+  } catch {
+    return structuredClone(INITIAL_EKINERJA_DB);
+  }
+}
+
+export function saveDatabase(db: EkinerjaDatabase): void {
+  const normalized = normalizeDatabase(db);
+  localStorage.setItem(DB_STORAGE_KEY, JSON.stringify(normalized));
+  if (normalized.settings.SUPABASE_AUTO_SYNC !== false) {
+    void syncDatabaseToServer(normalized);
+  }
+}
+
+export function importDatabaseBackup(rawDb: Partial<EkinerjaDatabase>): EkinerjaDatabase {
+  const normalized = normalizeDatabase(rawDb);
+  localStorage.setItem(DB_STORAGE_KEY, JSON.stringify(normalized));
+  if (normalized.settings.SUPABASE_AUTO_SYNC !== false) {
+    void syncDatabaseToServer(normalized);
+  }
+  return normalized;
+}
+
+async function syncDatabaseToServer(db: EkinerjaDatabase): Promise<void> {
+  if (!inMemoryAuthToken) return;
+  try {
+    await fetch('/api/db/state', {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders(),
+      },
+      body: JSON.stringify({ db }),
+    });
+  } catch {
+    // Graceful local persistence fallback when server/Supabase is offline or unconfigured
+  }
+}
+
+export async function loadRemoteDatabaseIfConfigured(): Promise<EkinerjaDatabase | null> {
+  if (!inMemoryAuthToken) return null;
+  try {
+    const res = await fetch('/api/db/state', {
+      headers: {
+        ...getAuthHeaders(),
+      },
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { configured?: boolean; db?: EkinerjaDatabase | null };
+    if (data.configured && data.db) {
+      const normalized = normalizeDatabase(data.db);
+      localStorage.setItem(DB_STORAGE_KEY, JSON.stringify(normalized));
+      return normalized;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function resetDatabaseToSeed(): EkinerjaDatabase {
+  const cloned = structuredClone(INITIAL_EKINERJA_DB);
+  saveDatabase(cloned);
+  return cloned;
+}
+
+export function upsertRhk(
+  payload: Omit<MasterRHK, 'ID_RHK'> & { ID_RHK?: string },
+): EkinerjaDatabase {
+  const db = loadDatabase();
+  if (payload.ID_RHK) {
+    const idx = db.rhk.findIndex((r) => r.ID_RHK === payload.ID_RHK);
+    if (idx >= 0) {
+      db.rhk[idx] = {
+        ...db.rhk[idx],
+        ...payload,
+        ID_RHK: payload.ID_RHK,
+        Analisis_Excel_JSON: payload.Analisis_Excel_JSON || db.rhk[idx].Analisis_Excel_JSON,
+      };
+      saveDatabase(db);
+      return db;
+    }
+  }
+  const newRhk: MasterRHK = {
+    ...payload,
+    ID_RHK: `RHK-${Date.now().toString().slice(-6)}`,
+    Analisis_Excel_JSON: payload.Analisis_Excel_JSON || '',
+  };
+  db.rhk = [...db.rhk, newRhk];
+  saveDatabase(db);
+  return db;
+}
+
+export function updateRhkText(
+  idRhk: string,
+  rencanaHasilKerja: string,
+  rencanaAksi?: string,
+): EkinerjaDatabase {
+  const db = loadDatabase();
+  db.rhk = db.rhk.map((r) =>
+    r.ID_RHK === idRhk
+      ? {
+          ...r,
+          Rencana_Hasil_Kerja: rencanaHasilKerja,
+          Rencana_Aksi: rencanaAksi !== undefined ? rencanaAksi : r.Rencana_Aksi,
+        }
+      : r,
+  );
+  saveDatabase(db);
+  return db;
+}
+
+export function removeRhk(idRhk: string): EkinerjaDatabase {
+  const db = loadDatabase();
+  db.rhk = db.rhk.filter((r) => r.ID_RHK !== idRhk);
+  saveDatabase(db);
+  return db;
+}
+
+export function importRhkBatch(
+  userId: string,
+  entries: Omit<MasterRHK, 'ID_RHK'>[],
+): { db: EkinerjaDatabase; addedCount: number; updatedCount: number } {
+  const db = loadDatabase();
+  const { nextRhk, addedCount, updatedCount } = mergeImportedRhkList(db.rhk, userId, entries);
+  db.rhk = nextRhk;
+  saveDatabase(db);
+  return { db, addedCount, updatedCount };
+}
+
+export function attachExcelToRhk(idRhk: string, analisisJson: string): EkinerjaDatabase {
+  const db = loadDatabase();
+  db.rhk = db.rhk.map((r) =>
+    r.ID_RHK === idRhk ? { ...r, Analisis_Excel_JSON: analisisJson } : r,
+  );
+  saveDatabase(db);
+  return db;
+}
+
+export function addRealisasi(
+  payload: Omit<RealisasiKinerja, 'ID_Laporan' | 'Status_Verifikasi' | 'Catatan_Penilai'>,
+): EkinerjaDatabase {
+  const db = loadDatabase();
+  const maxOrder = db.realisasi.reduce(
+    (max, item) => Math.max(max, Number(item.Urutan ?? 0)),
+    db.realisasi.length,
+  );
+  const record: RealisasiKinerja = {
+    ...payload,
+    ID_Laporan: `LAP-${Date.now().toString().slice(-6)}`,
+    Status_Verifikasi: 'Selesai',
+    Catatan_Penilai: '',
+    Urutan: payload.Urutan ?? maxOrder + 1,
+    Created_At: payload.Created_At || new Date().toISOString(),
+  };
+  db.realisasi = [...db.realisasi, record];
+  saveDatabase(db);
+  return db;
+}
+
+export function updateRealisasi(
+  idLaporan: string,
+  patch: Partial<RealisasiKinerja>,
+): EkinerjaDatabase {
+  const db = loadDatabase();
+  db.realisasi = db.realisasi.map((item) =>
+    item.ID_Laporan === idLaporan ? { ...item, ...patch, ID_Laporan: idLaporan } : item,
+  );
+  saveDatabase(db);
+  return db;
+}
+
+export function removeRealisasi(idLaporan: string): EkinerjaDatabase {
+  const db = loadDatabase();
+  db.realisasi = db.realisasi.filter((l) => l.ID_Laporan !== idLaporan);
+  saveDatabase(db);
+  return db;
+}
+
+export function addAttachment(attachment: AnalyzedAttachment): EkinerjaDatabase {
+  const db = loadDatabase();
+  db.attachments = [...db.attachments, attachment];
+  saveDatabase(db);
+  return db;
+}
+
+export function updateAttachment(
+  idLampiran: string,
+  patch: Partial<AnalyzedAttachment>,
+): EkinerjaDatabase {
+  const db = loadDatabase();
+  db.attachments = db.attachments.map((att) =>
+    att.ID_Lampiran === idLampiran ? { ...att, ...patch, ID_Lampiran: idLampiran } : att,
+  );
+  saveDatabase(db);
+  return db;
+}
+
+export function removeAttachment(idLampiran: string): EkinerjaDatabase {
+  const db = loadDatabase();
+  db.attachments = db.attachments.filter((att) => att.ID_Lampiran !== idLampiran);
+  saveDatabase(db);
+  return db;
+}
+
+export function addFinalizedReport(record: FinalizedReportRecord): EkinerjaDatabase {
+  const db = loadDatabase();
+  db.finalizedReports = [record, ...db.finalizedReports.filter((f) => f.ID_Final !== record.ID_Final)];
+  saveDatabase(db);
+  return db;
+}
+
+export function updateUserProfile(payload: UserProfile): EkinerjaDatabase {
+  const db = loadDatabase();
+  const idx = db.users.findIndex((u) => u.ID_User === payload.ID_User);
+  if (idx >= 0) {
+    db.users[idx] = { ...db.users[idx], ...payload };
+  } else {
+    db.users = [...db.users, payload];
+  }
+  saveDatabase(db);
+  return db;
+}
+
+export function syncUsersList(users: UserProfile[]): EkinerjaDatabase {
+  const db = loadDatabase();
+  db.users = users;
+  saveDatabase(db);
+  return db;
+}
+
+export function updateInstansiSettings(settings: InstansiSettings): EkinerjaDatabase {
+  const db = loadDatabase();
+  db.settings = normalizeSettings({ ...db.settings, ...settings });
+  saveDatabase(db);
+  return db;
+}
+
+export function syncOrdersList(orders: OrderInvoice[]): EkinerjaDatabase {
+  const db = loadDatabase();
+  db.orders = orders;
+  saveDatabase(db);
+  return db;
+}
+
+export function syncMessagesList(messages: AdminMessage[]): EkinerjaDatabase {
+  const db = loadDatabase();
+  db.messages = messages;
+  saveDatabase(db);
+  return db;
+}

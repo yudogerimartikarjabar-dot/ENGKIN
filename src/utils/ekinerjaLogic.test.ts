@@ -1,0 +1,662 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  addMonthsToIsoDate,
+  aggregateMonthlyCounts,
+  analyzeTabularRows,
+  analyzeUnrealizedRhks,
+  buildConsolidatedRhkReport,
+  buildDailyReportHistory,
+  buildDatabaseSyncSummary,
+  buildFallbackNarrative,
+  buildProgressiveCameraConstraints,
+  buildRhkExportRows,
+  calculatePackageInvoicePricing,
+  checkAccountSubscriptionStatus,
+  classifySupabaseSchemaColumnError,
+  classifySupabaseWriteProbeError,
+  computeDailyWorkSummary,
+  computeDueDateIso,
+  computeEndTime,
+  computeRhkProgress,
+  determineShift,
+  formatFinalReportTitle,
+  formatGeminiFriendlyError,
+  formatPeriodeBulanTahun,
+  formatRupiah,
+  formatTanggalIndoShort,
+  formatTimeRangeDot,
+  generateInvoiceNumber,
+  getPaperDimensionsMm,
+  getShiftDefaultStartTime,
+  maskSupabaseHost,
+  matchBestRhk,
+  mergeImportedRhkList,
+  normalizeGoogleDriveLink,
+  parseBackupJsonSafely,
+  parseDurationMinutesFromRange,
+  parseImportedRhkEntries,
+  parseTimeAndDurationFromAi,
+  resolveNextActivitySchedule,
+  sortRealisasiSequentially,
+  summarizeUserBills,
+} from './ekinerjaLogic';
+import {
+  ASRAMA_ACTIVITY_RECOMMENDATIONS,
+  filterAsramaRecommendations,
+  getRecommendationsForRhk,
+} from './asramaRecommendations';
+import { MasterRHK, RealisasiKinerja } from '../types/ekinerja';
+
+const sampleRhk: MasterRHK[] = [
+  {
+    ID_RHK: 'RHK-001',
+    ID_User: 'USR-002',
+    Periode_Tahun: 2026,
+    Jenis_RHK: 'Utama',
+    Rencana_Hasil_Kerja: 'Laporan Penerapan Disiplin dan Tata Tertib Asrama',
+    Rencana_Aksi: 'Inspeksi kamar, apel pembinaan, dan serah terima perangkat elektronik',
+    Target_Kuantitas: 10,
+    Satuan: 'Laporan',
+    Analisis_Excel_JSON: '',
+  },
+  {
+    ID_RHK: 'RHK-002',
+    ID_User: 'USR-002',
+    Periode_Tahun: 2026,
+    Jenis_RHK: 'Utama',
+    Rencana_Hasil_Kerja: 'Pendampingan Kesehatan dan Layanan UKS Siswa',
+    Rencana_Aksi: 'Pemantauan kesehatan harian dan koordinasi pemeriksaan UKS',
+    Target_Kuantitas: 20,
+    Satuan: 'Laporan',
+    Analisis_Excel_JSON: '',
+  },
+];
+
+test('matchBestRhk selects the most relevant RHK by keyword overlap', () => {
+  const matched = matchBestRhk('Pemeriksaan kesehatan siswa di UKS', sampleRhk);
+  assert.equal(matched?.ID_RHK, 'RHK-002');
+
+  const matchedDisiplin = matchBestRhk('Apel pembinaan tata tertib kamar asrama', sampleRhk);
+  assert.equal(matchedDisiplin?.ID_RHK, 'RHK-001');
+});
+
+test('determineShift classifies Pagi (07.00-15.30), Siang (15.00-23.00), and Malam (23.00-07.00)', () => {
+  assert.equal(getShiftDefaultStartTime('Pagi'), '07:00');
+  assert.equal(getShiftDefaultStartTime('Siang'), '15:00');
+  assert.equal(getShiftDefaultStartTime('Malam'), '23:00');
+  assert.equal(determineShift('07.00 s/d 08.30'), 'Pagi');
+  assert.equal(determineShift('14:45'), 'Pagi');
+  assert.equal(determineShift('15:00'), 'Siang');
+  assert.equal(determineShift('22:30'), 'Siang');
+  assert.equal(determineShift('23:00'), 'Malam');
+  assert.equal(determineShift('02:00'), 'Malam');
+  assert.equal(determineShift('06:30'), 'Malam');
+});
+
+test('resolveNextActivitySchedule continues from last end time on same day and resets at start of shift on new day', () => {
+  const realisasi: RealisasiKinerja[] = [
+    {
+      ID_Laporan: 'L1',
+      ID_User: 'USR-002',
+      ID_RHK: 'RHK-001',
+      Tanggal: '2026-12-10',
+      Judul_Kegiatan: 'Kegiatan 1',
+      Deskripsi_AI: 'Deskripsi',
+      Kuantitas_Realisasi: 1,
+      Link_Bukti: '',
+      Foto_Base64_Atau_URL: '',
+      Status_Verifikasi: 'Selesai',
+      Catatan_Penilai: '',
+      Jam_Kegiatan: '07.00 s/d 08.30',
+      Shift_Kerja: 'Pagi',
+      Urutan: 1,
+    },
+    {
+      ID_Laporan: 'L2',
+      ID_User: 'USR-002',
+      ID_RHK: 'RHK-001',
+      Tanggal: '2026-12-10',
+      Judul_Kegiatan: 'Kegiatan 2',
+      Deskripsi_AI: 'Deskripsi',
+      Kuantitas_Realisasi: 1,
+      Link_Bukti: '',
+      Foto_Base64_Atau_URL: '',
+      Status_Verifikasi: 'Selesai',
+      Catatan_Penilai: '',
+      Jam_Kegiatan: '08.30 s/d 10.15',
+      Shift_Kerja: 'Pagi',
+      Urutan: 2,
+    },
+  ];
+
+  // Same day continues from 10:15
+  assert.deepEqual(
+    resolveNextActivitySchedule({
+      realisasiList: realisasi,
+      userId: 'USR-002',
+      dateIso: '2026-12-10',
+    }),
+    { startTime: '10:15', shift: 'Pagi', continuedFromPrevious: true },
+  );
+
+  // Explicit shift switch to Siang with no Siang entries yet starts at 15:00
+  assert.deepEqual(
+    resolveNextActivitySchedule({
+      realisasiList: realisasi,
+      userId: 'USR-002',
+      dateIso: '2026-12-10',
+      preferredShift: 'Siang',
+    }),
+    { startTime: '15:00', shift: 'Siang', continuedFromPrevious: false },
+  );
+
+  // Next day (empty) resets to beginning of shift (07:00)
+  assert.deepEqual(
+    resolveNextActivitySchedule({
+      realisasiList: realisasi,
+      userId: 'USR-002',
+      dateIso: '2026-12-11',
+    }),
+    { startTime: '07:00', shift: 'Pagi', continuedFromPrevious: false },
+  );
+
+  // Night shift wrap-around ordering (23.00-01.00 followed by 01.00-03.30)
+  const nightItems: RealisasiKinerja[] = [
+    { ...realisasi[0], ID_Laporan: 'N1', Tanggal: '2026-12-12', Jam_Kegiatan: '23.00 s/d 01.00', Shift_Kerja: 'Malam' },
+    { ...realisasi[1], ID_Laporan: 'N2', Tanggal: '2026-12-12', Jam_Kegiatan: '01.00 s/d 03.30', Shift_Kerja: 'Malam' },
+  ];
+  assert.deepEqual(
+    resolveNextActivitySchedule({
+      realisasiList: nightItems,
+      userId: 'USR-002',
+      dateIso: '2026-12-12',
+    }),
+    { startTime: '03:30', shift: 'Malam', continuedFromPrevious: true },
+  );
+});
+
+test('computeEndTime and formatTimeRangeDot compute exact end time from start time and minutes', () => {
+  assert.equal(computeEndTime('08:00', 45), '08:45');
+  assert.equal(computeEndTime('08:30', 90), '10:00');
+  assert.equal(computeEndTime('23:45', 30), '00:15');
+  assert.equal(formatTimeRangeDot('08:00', 45), '08.00 s/d 08.45');
+  assert.equal(formatTimeRangeDot('13:15', 120), '13.15 s/d 15.15');
+});
+
+test('parseTimeAndDurationFromAi and parseDurationMinutesFromRange extract durations accurately', () => {
+  assert.deepEqual(parseTimeAndDurationFromAi('08.43 s/d 09.13'), {
+    startTime: '08:43',
+    durationMinutes: 30,
+  });
+  assert.equal(parseDurationMinutesFromRange('08.00 s/d 12.00'), 240);
+  assert.equal(parseDurationMinutesFromRange('13.00 s/d 17.00'), 240);
+});
+
+test('computeDailyWorkSummary aggregates 8-hour work target across multiple RHKs on a day', () => {
+  const realisasi: RealisasiKinerja[] = [
+    {
+      ID_Laporan: 'L1',
+      ID_User: 'USR-002',
+      ID_RHK: 'RHK-001',
+      Tanggal: '2026-12-10',
+      Judul_Kegiatan: 'Pagi',
+      Deskripsi_AI: 'Pagi',
+      Kuantitas_Realisasi: 1,
+      Link_Bukti: '',
+      Foto_Base64_Atau_URL: '',
+      Status_Verifikasi: 'Selesai',
+      Catatan_Penilai: '',
+      Jam_Kegiatan: '08.00 s/d 12.00',
+      Shift_Kerja: 'Pagi',
+    },
+    {
+      ID_Laporan: 'L2',
+      ID_User: 'USR-002',
+      ID_RHK: 'RHK-002',
+      Tanggal: '2026-12-10',
+      Judul_Kegiatan: 'Siang',
+      Deskripsi_AI: 'Siang',
+      Kuantitas_Realisasi: 1,
+      Link_Bukti: '',
+      Foto_Base64_Atau_URL: '',
+      Status_Verifikasi: 'Selesai',
+      Catatan_Penilai: '',
+      Jam_Kegiatan: '13.00 s/d 15.30',
+      Shift_Kerja: 'Siang',
+    },
+  ];
+  const summary = computeDailyWorkSummary(realisasi, 'USR-002', '2026-12-10');
+  assert.equal(summary.totalMinutes, 390);
+  assert.equal(summary.remainingMinutes, 90);
+  assert.equal(summary.isComplete, false);
+  assert.equal(summary.rhkCount, 2);
+  assert.equal(summary.totalHoursText, '6 jam 30 menit');
+  assert.equal(summary.remainingHoursText, '1 jam 30 menit');
+});
+
+test('sortRealisasiSequentially keeps continuous chronological order', () => {
+  const list: RealisasiKinerja[] = [
+    {
+      ID_Laporan: 'L2',
+      ID_User: 'USR-002',
+      ID_RHK: 'RHK-001',
+      Tanggal: '2026-12-10',
+      Judul_Kegiatan: 'Kedua',
+      Deskripsi_AI: 'Kedua',
+      Kuantitas_Realisasi: 1,
+      Link_Bukti: '',
+      Foto_Base64_Atau_URL: '',
+      Status_Verifikasi: 'Selesai',
+      Catatan_Penilai: '',
+      Jam_Kegiatan: '10.00 s/d 11.00',
+      Shift_Kerja: 'Pagi',
+      Urutan: 2,
+    },
+    {
+      ID_Laporan: 'L1',
+      ID_User: 'USR-002',
+      ID_RHK: 'RHK-001',
+      Tanggal: '2026-12-10',
+      Judul_Kegiatan: 'Pertama',
+      Deskripsi_AI: 'Pertama',
+      Kuantitas_Realisasi: 1,
+      Link_Bukti: '',
+      Foto_Base64_Atau_URL: '',
+      Status_Verifikasi: 'Selesai',
+      Catatan_Penilai: '',
+      Jam_Kegiatan: '08.00 s/d 09.00',
+      Shift_Kerja: 'Pagi',
+      Urutan: 1,
+    },
+  ];
+  const sorted = sortRealisasiSequentially(list);
+  assert.equal(sorted[0].ID_Laporan, 'L1');
+  assert.equal(sorted[1].ID_Laporan, 'L2');
+});
+
+test('checkAccountSubscriptionStatus enforces expiry and preserves admin exemption', () => {
+  assert.deepEqual(
+    checkAccountSubscriptionStatus(
+      { Role: 'Pegawai', Expires_At: '2026-12-01', Is_Active: true },
+      '2026-12-10',
+    ),
+    { allowed: false, expired: true, disabled: false, daysRemaining: -9 },
+  );
+  assert.deepEqual(
+    checkAccountSubscriptionStatus(
+      { Role: 'Pegawai', Expires_At: '2027-01-10', Is_Active: true },
+      '2026-12-10',
+    ),
+    { allowed: true, expired: false, disabled: false, daysRemaining: 31 },
+  );
+  assert.equal(addMonthsToIsoDate('2026-12-10', 1), '2027-01-10');
+});
+
+test('computeRhkProgress sums personal logged realizations', () => {
+  const realisasi: RealisasiKinerja[] = [
+    {
+      ID_Laporan: 'L1',
+      ID_User: 'USR-002',
+      ID_RHK: 'RHK-001',
+      Tanggal: '2026-01-10',
+      Judul_Kegiatan: 'Apel',
+      Deskripsi_AI: 'Apel',
+      Kuantitas_Realisasi: 4,
+      Link_Bukti: '',
+      Foto_Base64_Atau_URL: '',
+      Status_Verifikasi: 'Selesai',
+      Catatan_Penilai: '',
+      Jam_Kegiatan: '07.00 s/d 07.45',
+      Shift_Kerja: 'Pagi',
+    },
+    {
+      ID_Laporan: 'L2',
+      ID_User: 'USR-002',
+      ID_RHK: 'RHK-001',
+      Tanggal: '2026-02-10',
+      Judul_Kegiatan: 'Inspeksi',
+      Deskripsi_AI: 'Inspeksi',
+      Kuantitas_Realisasi: 2,
+      Link_Bukti: '',
+      Foto_Base64_Atau_URL: '',
+      Status_Verifikasi: 'Selesai',
+      Catatan_Penilai: '',
+      Jam_Kegiatan: '08.00 s/d 08.30',
+      Shift_Kerja: 'Pagi',
+    },
+  ];
+  const progress = computeRhkProgress(sampleRhk[0], realisasi);
+  assert.equal(progress.realized, 6);
+  assert.equal(progress.target, 10);
+  assert.equal(progress.percentage, 60);
+});
+
+test('aggregateMonthlyCounts totals quantities per month', () => {
+  const realisasi: RealisasiKinerja[] = [
+    {
+      ID_Laporan: 'L1',
+      ID_User: 'USR-002',
+      ID_RHK: 'RHK-001',
+      Tanggal: '2026-03-15',
+      Judul_Kegiatan: 'A',
+      Deskripsi_AI: 'A',
+      Kuantitas_Realisasi: 3,
+      Link_Bukti: '',
+      Foto_Base64_Atau_URL: '',
+      Status_Verifikasi: 'Selesai',
+      Catatan_Penilai: '',
+      Jam_Kegiatan: '07.00 s/d 07.30',
+      Shift_Kerja: 'Pagi',
+    },
+    {
+      ID_Laporan: 'L2',
+      ID_User: 'USR-002',
+      ID_RHK: 'RHK-001',
+      Tanggal: '2026-03-20',
+      Judul_Kegiatan: 'B',
+      Deskripsi_AI: 'B',
+      Kuantitas_Realisasi: 2,
+      Link_Bukti: '',
+      Foto_Base64_Atau_URL: '',
+      Status_Verifikasi: 'Selesai',
+      Catatan_Penilai: '',
+      Jam_Kegiatan: '09.00 s/d 09.30',
+      Shift_Kerja: 'Pagi',
+    },
+  ];
+  const counts = aggregateMonthlyCounts(realisasi, 2026);
+  assert.equal(counts[2], 5);
+  assert.equal(counts[0], 0);
+});
+
+test('analyzeTabularRows computes numeric statistics and categorical distributions', () => {
+  const rows = [
+    { No: 1, Asrama: 'Putra', Skor_Disiplin: 90 },
+    { No: 2, Asrama: 'Putri', Skor_Disiplin: 100 },
+    { No: 3, Asrama: 'Putra', Skor_Disiplin: 80 },
+  ];
+  const result = analyzeTabularRows(rows, 'rekap.xlsx', 'Sheet1');
+  assert.equal(result.totalRows, 3);
+  assert.equal(result.numericStats.length, 1);
+  assert.equal(result.numericStats[0].kolom, 'Skor_Disiplin');
+  assert.equal(result.numericStats[0].total, 270);
+  assert.equal(result.numericStats[0].rataRata, 90);
+  assert.equal(result.categoryStats.length, 1);
+  assert.match(result.insight, /rekap\.xlsx/);
+});
+
+test('formatTanggalIndoShort, formatPeriodeBulanTahun, formatFinalReportTitle, and getPaperDimensionsMm', () => {
+  assert.equal(formatTanggalIndoShort('2026-12-09'), '09-12-2026');
+  assert.equal(formatFinalReportTitle('RHK 1', '2026-12-10'), 'RHK 1 - Kamis, 10 Desember 2026');
+  assert.equal(
+    formatPeriodeBulanTahun('ALL', 2026, [{ Tanggal: '2026-12-02' }]),
+    'Periode : Desember 2026',
+  );
+  assert.deepEqual(getPaperDimensionsMm('F4', 'portrait'), {
+    widthMm: 215,
+    heightMm: 330,
+    cssSize: '215mm 330mm',
+  });
+  const narasi = buildFallbackNarrative('Apel pagi siswa', sampleRhk[0]);
+  assert.match(narasi, /^Melaksanakan Apel pagi siswa/);
+});
+
+test('calculatePackageInvoicePricing, generateInvoiceNumber, computeDueDateIso, and summarizeUserBills', () => {
+  const pkg3 = calculatePackageInvoicePricing(3, 50000);
+  assert.equal(pkg3.subtotal, 150000);
+  assert.equal(pkg3.discountPercent, 10);
+  assert.equal(pkg3.totalAmount, 135000);
+  assert.equal(formatRupiah(pkg3.totalAmount), 'Rp 135.000');
+
+  assert.equal(generateInvoiceNumber('2026-12-09', 7), 'INV-20261209-0007');
+  assert.equal(computeDueDateIso('2026-12-09', 3), '2026-12-12');
+
+  const summary = summarizeUserBills([
+    { Status_Pembayaran: 'Belum Dibayar', Total_Tagihan: 50000 },
+    { Status_Pembayaran: 'Menunggu Verifikasi', Total_Tagihan: 135000 },
+    { Status_Pembayaran: 'Lunas', Total_Tagihan: 250000 },
+  ]);
+  assert.equal(summary.unpaidCount, 1);
+  assert.equal(summary.pendingCount, 1);
+  assert.equal(summary.unpaidTotal, 185000);
+  assert.equal(summary.paidCount, 1);
+  assert.equal(summary.paidTotal, 250000);
+});
+
+test('maskSupabaseHost, buildDatabaseSyncSummary, and parseBackupJsonSafely work accurately', () => {
+  assert.equal(
+    maskSupabaseHost('https://abcdefghijklm.supabase.co'),
+    'https://abcdef***.supabase.co',
+  );
+  assert.equal(
+    maskSupabaseHost('https://exampleprojectid123.supabase.co'),
+    'https://exampl***.supabase.co',
+  );
+  assert.equal(maskSupabaseHost(''), '');
+
+  const rows = buildDatabaseSyncSummary(
+    {
+      users: [{ ID_User: 'U1' }] as never[],
+      rhk: sampleRhk,
+      realisasi: [],
+      attachments: [],
+      finalizedReports: [],
+      orders: [],
+      messages: [],
+    },
+    {
+      ekinerja_users: { exists: true, count: 4 },
+      ekinerja_rhk: { exists: false, count: null },
+    },
+  );
+  assert.equal(rows.length, 8);
+  assert.equal(rows[0].tableName, 'ekinerja_users');
+  assert.equal(rows[0].localCount, 1);
+  assert.equal(rows[0].remoteCount, 4);
+  assert.equal(rows[0].tableExists, true);
+  assert.equal(rows[1].tableName, 'ekinerja_rhk');
+  assert.equal(rows[1].localCount, 2);
+  assert.equal(rows[1].tableExists, false);
+
+  const parsed = parseBackupJsonSafely(JSON.stringify({ rhk: sampleRhk, realisasi: [] }));
+  assert.equal(parsed.rhk?.length, 2);
+  assert.throws(() => parseBackupJsonSafely('not json'), /tidak valid/);
+  assert.throws(() => parseBackupJsonSafely('{}'), /tidak memuat data E-Kinerja/);
+
+  assert.deepEqual(classifySupabaseWriteProbeError('42501', 'new row violates row-level security policy'), {
+    writeAllowed: false,
+    rlsBlocked: true,
+  });
+  assert.deepEqual(classifySupabaseWriteProbeError('23502', 'null value in column "nama_instansi" violates not-null constraint'), {
+    writeAllowed: true,
+    rlsBlocked: false,
+  });
+  assert.deepEqual(classifySupabaseWriteProbeError('42P01', 'relation does not exist'), {
+    writeAllowed: false,
+    rlsBlocked: false,
+  });
+});
+
+test('buildRhkExportRows, parseImportedRhkEntries, and mergeImportedRhkList handle export/import cleanly', () => {
+  const exported = buildRhkExportRows(sampleRhk);
+  assert.equal(exported.length, 2);
+  assert.equal(exported[0].Rencana_Hasil_Kerja, sampleRhk[0].Rencana_Hasil_Kerja);
+
+  const importedEntries = parseImportedRhkEntries(
+    [
+      ...exported,
+      {
+        Periode_Tahun: 2026,
+        Jenis_RHK: 'Tambahan',
+        Rencana_Hasil_Kerja: 'Koordinasi Ekstrakurikuler Asrama',
+        Rencana_Aksi: 'Membina kegiatan pramuka mingguan',
+        Target_Kuantitas: 8,
+        Satuan: 'Kegiatan',
+      },
+    ],
+    'USR-002',
+  );
+  assert.equal(importedEntries.length, 3);
+
+  const merged = mergeImportedRhkList(sampleRhk, 'USR-002', importedEntries, 123456);
+  assert.equal(merged.updatedCount, 2);
+  assert.equal(merged.addedCount, 1);
+  assert.equal(merged.nextRhk.length, 3);
+  assert.equal(merged.nextRhk[2].Jenis_RHK, 'Tambahan');
+});
+
+test('formatGeminiFriendlyError converts raw 503/429/403 JSON errors into clean Indonesian messages', () => {
+  const err503 = new Error(
+    '{"error":{"code":503,"message":"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.","status":"UNAVAILABLE"}}',
+  );
+  const parsed503 = formatGeminiFriendlyError(err503);
+  assert.equal(parsed503.statusCode, 503);
+  assert.equal(parsed503.isTransientOverload, true);
+  assert.doesNotMatch(parsed503.userMessage, /"code":503/);
+  assert.match(parsed503.userMessage, /lonjakan permintaan/i);
+
+  const parsed429 = formatGeminiFriendlyError('{"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}}');
+  assert.equal(parsed429.statusCode, 429);
+  assert.equal(parsed429.isTransientOverload, true);
+
+  const parsed403 = formatGeminiFriendlyError('API_KEY_INVALID');
+  assert.equal(parsed403.statusCode, 403);
+  assert.equal(parsed403.isTransientOverload, false);
+});
+
+test('analyzeUnrealizedRhks detects zero-realization RHKs and asramaRecommendations matches Sekolah Rakyat activities', () => {
+  const realisasi: RealisasiKinerja[] = [
+    {
+      ID_Laporan: 'L1',
+      ID_User: 'USR-002',
+      ID_RHK: 'RHK-001',
+      Tanggal: '2026-12-10',
+      Judul_Kegiatan: 'Apel Pagi',
+      Deskripsi_AI: 'Apel pagi',
+      Kuantitas_Realisasi: 2,
+      Link_Bukti: '',
+      Foto_Base64_Atau_URL: '',
+      Status_Verifikasi: 'Selesai',
+      Catatan_Penilai: '',
+      Jam_Kegiatan: '07.00 s/d 08.00',
+      Shift_Kerja: 'Pagi',
+    },
+  ];
+
+  const summary = analyzeUnrealizedRhks(sampleRhk, realisasi, 'USR-002', '2026-12-10');
+  assert.equal(summary.totalRhk, 2);
+  assert.equal(summary.zeroRealizationCount, 1);
+  assert.equal(summary.incompleteCount, 2);
+  assert.equal(summary.attentionItems[0].rhk.ID_RHK, 'RHK-002');
+  assert.equal(summary.attentionItems[0].status, 'belum_sama_sekali');
+
+  assert.ok(ASRAMA_ACTIVITY_RECOMMENDATIONS.length >= 20);
+  const recsForUks = getRecommendationsForRhk(sampleRhk[1], 4);
+  assert.equal(recsForUks.length, 4);
+  const makanFiltered = filterAsramaRecommendations('ALL', 'makan sore');
+  assert.ok(makanFiltered.some((r) => r.judul.toLowerCase().includes('makan')));
+});
+
+test('buildDailyReportHistory, buildConsolidatedRhkReport, and normalizeGoogleDriveLink work accurately', () => {
+  const realisasi: RealisasiKinerja[] = [
+    {
+      ID_Laporan: 'L1',
+      ID_User: 'USR-002',
+      ID_RHK: 'RHK-001',
+      Tanggal: '2026-11-15',
+      Judul_Kegiatan: 'Apel Pagi',
+      Deskripsi_AI: 'Apel',
+      Kuantitas_Realisasi: 3,
+      Link_Bukti: '',
+      Foto_Base64_Atau_URL: '',
+      Status_Verifikasi: 'Selesai',
+      Catatan_Penilai: '',
+      Jam_Kegiatan: '07.00 s/d 11.00',
+      Shift_Kerja: 'Pagi',
+    },
+    {
+      ID_Laporan: 'L2',
+      ID_User: 'USR-002',
+      ID_RHK: 'RHK-002',
+      Tanggal: '2026-12-10',
+      Judul_Kegiatan: 'Cek UKS',
+      Deskripsi_AI: 'UKS',
+      Kuantitas_Realisasi: 5,
+      Link_Bukti: '',
+      Foto_Base64_Atau_URL: '',
+      Status_Verifikasi: 'Selesai',
+      Catatan_Penilai: '',
+      Jam_Kegiatan: '08.00 s/d 12.00',
+      Shift_Kerja: 'Pagi',
+    },
+  ];
+
+  const history = buildDailyReportHistory(
+    sampleRhk,
+    realisasi,
+    [
+      {
+        ID_User: 'USR-002',
+        Tanggal: '2026-12-10',
+        Title: 'RHK 2 - Kamis, 10 Desember 2026',
+        RHK_Label: 'RHK 2',
+        Total_Menit_Kerja: 240,
+        Drive_Target_Label: 'Drive Asrama Sekolah Rakyat',
+        Created_At: '2026-12-10T12:00:00Z',
+      },
+    ],
+    'USR-002',
+  );
+  assert.equal(history.length, 2);
+  assert.equal(history[0].dateIso, '2026-12-10');
+  assert.equal(history[0].isFinalized, true);
+  assert.equal(history[0].driveTargetLabel, 'Drive Asrama Sekolah Rakyat');
+  assert.equal(history[1].dateIso, '2026-11-15');
+  assert.equal(history[1].isFinalized, false);
+
+  const annual = buildConsolidatedRhkReport({
+    rhkList: sampleRhk,
+    realisasiList: realisasi,
+    userId: 'USR-002',
+    year: 2026,
+    monthFilter: 'ALL',
+  });
+  assert.equal(annual.totalActivities, 2);
+  assert.equal(annual.totalMinutes, 480);
+  assert.equal(annual.totalHoursText, '8 jam');
+  assert.equal(annual.rhkSummaries[0].periodVolume, 3);
+  assert.equal(annual.rhkSummaries[1].periodVolume, 5);
+
+  const decOnly = buildConsolidatedRhkReport({
+    rhkList: sampleRhk,
+    realisasiList: realisasi,
+    userId: 'USR-002',
+    year: 2026,
+    monthFilter: '12',
+  });
+  assert.equal(decOnly.totalActivities, 1);
+  assert.equal(decOnly.periodLabel, 'Periode : Desember 2026');
+
+  assert.equal(
+    normalizeGoogleDriveLink('drive.google.com/drive/folders/1AbCdEf'),
+    'https://drive.google.com/drive/folders/1AbCdEf',
+  );
+  assert.throws(() => normalizeGoogleDriveLink('https://example.com/folder'), /Google Drive/);
+});
+
+test('buildProgressiveCameraConstraints & classifySupabaseSchemaColumnError work accurately', () => {
+  const envChain = buildProgressiveCameraConstraints('environment');
+  assert.equal(envChain.length, 3);
+  assert.deepEqual(envChain[0], {
+    video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+    audio: false,
+  });
+  assert.deepEqual(envChain[2], { video: true, audio: false });
+
+  assert.equal(classifySupabaseSchemaColumnError('PGRST204', "Could not find the 'geotag_label' column"), true);
+  assert.equal(classifySupabaseSchemaColumnError('42703', 'column "drive_folder_url" does not exist'), true);
+  assert.equal(classifySupabaseSchemaColumnError('42501', 'new row violates row-level security policy'), false);
+});
+
+

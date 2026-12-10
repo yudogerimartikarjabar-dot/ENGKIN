@@ -1,0 +1,201 @@
+-- Skema Tabel Supabase untuk E-Kinerja & SKP Digital
+-- Jalankan skrip ini pada SQL Editor di dashboard proyek Supabase Anda.
+
+CREATE TABLE IF NOT EXISTS public.ekinerja_users (
+  id_user TEXT PRIMARY KEY,
+  username TEXT UNIQUE NOT NULL,
+  password_hash TEXT NOT NULL DEFAULT '',
+  nama_lengkap TEXT NOT NULL,
+  nip TEXT NOT NULL,
+  jabatan TEXT NOT NULL,
+  unit_kerja TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'Pegawai',
+  email TEXT NOT NULL DEFAULT '',
+  expires_at TEXT NOT NULL DEFAULT '2027-01-10',
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  paket_sewa TEXT NOT NULL DEFAULT 'Bulanan',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.ekinerja_rhk (
+  id_rhk TEXT PRIMARY KEY,
+  id_user TEXT NOT NULL REFERENCES public.ekinerja_users(id_user) ON DELETE CASCADE,
+  periode_tahun INTEGER NOT NULL DEFAULT 2026,
+  jenis_rhk TEXT NOT NULL DEFAULT 'Utama',
+  rencana_hasil_kerja TEXT NOT NULL,
+  rencana_aksi TEXT NOT NULL DEFAULT '',
+  target_kuantitas INTEGER NOT NULL DEFAULT 1,
+  satuan TEXT NOT NULL DEFAULT 'Laporan',
+  analisis_excel_json TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.ekinerja_realisasi (
+  id_laporan TEXT PRIMARY KEY,
+  id_user TEXT NOT NULL REFERENCES public.ekinerja_users(id_user) ON DELETE CASCADE,
+  id_rhk TEXT NOT NULL REFERENCES public.ekinerja_rhk(id_rhk) ON DELETE CASCADE,
+  tanggal TEXT NOT NULL,
+  judul_kegiatan TEXT NOT NULL,
+  deskripsi_ai TEXT NOT NULL DEFAULT '',
+  kuantitas_realisasi INTEGER NOT NULL DEFAULT 1,
+  link_bukti TEXT NOT NULL DEFAULT '',
+  foto_base64_atau_url TEXT NOT NULL DEFAULT '',
+  status_verifikasi TEXT NOT NULL DEFAULT 'Selesai',
+  jam_kegiatan TEXT NOT NULL DEFAULT '',
+  shift_kerja TEXT NOT NULL DEFAULT 'Pagi',
+  urutan INTEGER NOT NULL DEFAULT 1,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.ekinerja_attachments (
+  id_lampiran TEXT PRIMARY KEY,
+  id_user TEXT NOT NULL REFERENCES public.ekinerja_users(id_user) ON DELETE CASCADE,
+  id_rhk TEXT NOT NULL DEFAULT '',
+  tanggal TEXT NOT NULL,
+  file_name TEXT NOT NULL,
+  file_type TEXT NOT NULL,
+  mime_type TEXT NOT NULL DEFAULT '',
+  ringkasan_akademis TEXT NOT NULL DEFAULT '',
+  temuan_utama JSONB NOT NULL DEFAULT '[]'::jsonb,
+  rekomendasi TEXT NOT NULL DEFAULT '',
+  preview_data_url TEXT NOT NULL DEFAULT '',
+  excel_data JSONB,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.ekinerja_finalized_reports (
+  id_final TEXT PRIMARY KEY,
+  id_user TEXT NOT NULL REFERENCES public.ekinerja_users(id_user) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  tanggal TEXT NOT NULL,
+  rhk_label TEXT NOT NULL,
+  total_menit_kerja INTEGER NOT NULL DEFAULT 0,
+  drive_target_label TEXT NOT NULL DEFAULT '',
+  drive_folder_url TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.ekinerja_settings (
+  id TEXT PRIMARY KEY DEFAULT 'default',
+  nama_instansi TEXT NOT NULL,
+  alamat_kop TEXT NOT NULL DEFAULT '',
+  judul_laporan TEXT NOT NULL,
+  logo_kiri_base64 TEXT NOT NULL DEFAULT '',
+  logo_kanan_base64 TEXT NOT NULL DEFAULT '',
+  tempat_ttd TEXT NOT NULL DEFAULT 'Kabupaten Bandung',
+  paper_size TEXT NOT NULL DEFAULT 'A4',
+  paper_orientation TEXT NOT NULL DEFAULT 'portrait',
+  paper_margin_mm INTEGER NOT NULL DEFAULT 15,
+  office_contact_name TEXT NOT NULL DEFAULT 'Office E-Kinerja Digital',
+  office_contact_phone TEXT NOT NULL DEFAULT '0812-3456-7890',
+  office_contact_email TEXT NOT NULL DEFAULT 'office@ekinerja-digital.id',
+  payment_bank_name TEXT NOT NULL DEFAULT 'Bank Syariah Indonesia (BSI) / BRI',
+  payment_account_number TEXT NOT NULL DEFAULT '7190-2244-8810',
+  payment_account_holder TEXT NOT NULL DEFAULT 'Office E-Kinerja Digital',
+  payment_ewallet TEXT NOT NULL DEFAULT 'QRIS / DANA / GoPay: 0812-3456-7890',
+  payment_notes TEXT NOT NULL DEFAULT '',
+  monthly_price_idr INTEGER NOT NULL DEFAULT 50000,
+  supabase_auto_sync BOOLEAN NOT NULL DEFAULT TRUE,
+  supabase_last_sync_at TEXT NOT NULL DEFAULT '',
+  geotag_logo_base64 TEXT NOT NULL DEFAULT '',
+  geotag_label TEXT NOT NULL DEFAULT 'Sekolah Rakyat Terintegrasi 16 Bandung',
+  geotag_position TEXT NOT NULL DEFAULT 'bottom-left',
+  geotag_show_logo BOOLEAN NOT NULL DEFAULT TRUE,
+  geotag_show_coords BOOLEAN NOT NULL DEFAULT TRUE,
+  geotag_show_timestamp BOOLEAN NOT NULL DEFAULT TRUE,
+  google_drive_links JSONB NOT NULL DEFAULT '[]'::jsonb,
+  active_drive_id TEXT NOT NULL DEFAULT '',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.ekinerja_orders (
+  id_order TEXT PRIMARY KEY,
+  nomor_invoice TEXT UNIQUE NOT NULL,
+  id_user TEXT NOT NULL REFERENCES public.ekinerja_users(id_user) ON DELETE CASCADE,
+  username TEXT NOT NULL,
+  nama_pemesan TEXT NOT NULL,
+  unit_kerja TEXT NOT NULL DEFAULT '',
+  paket_sewa TEXT NOT NULL,
+  durasi_bulan INTEGER NOT NULL DEFAULT 1,
+  harga_satuan INTEGER NOT NULL DEFAULT 50000,
+  total_tagihan INTEGER NOT NULL DEFAULT 50000,
+  status_pembayaran TEXT NOT NULL DEFAULT 'Belum Dibayar',
+  tanggal_order TEXT NOT NULL,
+  jatuh_tempo TEXT NOT NULL,
+  metode_bayar TEXT NOT NULL DEFAULT '',
+  bukti_catatan TEXT NOT NULL DEFAULT '',
+  tanggal_bayar TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.ekinerja_messages (
+  id_pesan TEXT PRIMARY KEY,
+  id_user TEXT NOT NULL,
+  username TEXT NOT NULL,
+  nama_pengirim TEXT NOT NULL,
+  kategori TEXT NOT NULL DEFAULT 'Umum',
+  subjek TEXT NOT NULL,
+  isi_pesan TEXT NOT NULL,
+  id_order_terkait TEXT NOT NULL DEFAULT '',
+  balasan_admin TEXT NOT NULL DEFAULT '',
+  dibalas_oleh TEXT NOT NULL DEFAULT '',
+  dibalas_pada TEXT NOT NULL DEFAULT '',
+  status_pesan TEXT NOT NULL DEFAULT 'Terkirim',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- ============================================================================
+-- MIGRASI / PENYESUAIAN KOLOM BARU (Aman dijalankan ulang pada database lama)
+-- ============================================================================
+ALTER TABLE public.ekinerja_users
+  ADD COLUMN IF NOT EXISTS email TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS expires_at TEXT NOT NULL DEFAULT '2027-01-10',
+  ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  ADD COLUMN IF NOT EXISTS paket_sewa TEXT NOT NULL DEFAULT 'Bulanan';
+
+ALTER TABLE public.ekinerja_realisasi
+  ADD COLUMN IF NOT EXISTS jam_kegiatan TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS shift_kerja TEXT NOT NULL DEFAULT 'Pagi',
+  ADD COLUMN IF NOT EXISTS urutan INTEGER NOT NULL DEFAULT 1;
+
+ALTER TABLE public.ekinerja_finalized_reports
+  ADD COLUMN IF NOT EXISTS drive_target_label TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS drive_folder_url TEXT NOT NULL DEFAULT '';
+
+ALTER TABLE public.ekinerja_settings
+  ADD COLUMN IF NOT EXISTS paper_size TEXT NOT NULL DEFAULT 'A4',
+  ADD COLUMN IF NOT EXISTS paper_orientation TEXT NOT NULL DEFAULT 'portrait',
+  ADD COLUMN IF NOT EXISTS paper_margin_mm INTEGER NOT NULL DEFAULT 15,
+  ADD COLUMN IF NOT EXISTS office_contact_name TEXT NOT NULL DEFAULT 'Office E-Kinerja Digital',
+  ADD COLUMN IF NOT EXISTS office_contact_phone TEXT NOT NULL DEFAULT '0812-3456-7890',
+  ADD COLUMN IF NOT EXISTS office_contact_email TEXT NOT NULL DEFAULT 'office@ekinerja-digital.id',
+  ADD COLUMN IF NOT EXISTS payment_bank_name TEXT NOT NULL DEFAULT 'Bank Syariah Indonesia (BSI) / BRI',
+  ADD COLUMN IF NOT EXISTS payment_account_number TEXT NOT NULL DEFAULT '7190-2244-8810',
+  ADD COLUMN IF NOT EXISTS payment_account_holder TEXT NOT NULL DEFAULT 'Office E-Kinerja Digital',
+  ADD COLUMN IF NOT EXISTS payment_ewallet TEXT NOT NULL DEFAULT 'QRIS / DANA / GoPay: 0812-3456-7890',
+  ADD COLUMN IF NOT EXISTS payment_notes TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS monthly_price_idr INTEGER NOT NULL DEFAULT 50000,
+  ADD COLUMN IF NOT EXISTS supabase_auto_sync BOOLEAN NOT NULL DEFAULT TRUE,
+  ADD COLUMN IF NOT EXISTS supabase_last_sync_at TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS geotag_logo_base64 TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS geotag_label TEXT NOT NULL DEFAULT 'Sekolah Rakyat Terintegrasi 16 Bandung',
+  ADD COLUMN IF NOT EXISTS geotag_position TEXT NOT NULL DEFAULT 'bottom-left',
+  ADD COLUMN IF NOT EXISTS geotag_show_logo BOOLEAN NOT NULL DEFAULT TRUE,
+  ADD COLUMN IF NOT EXISTS geotag_show_coords BOOLEAN NOT NULL DEFAULT TRUE,
+  ADD COLUMN IF NOT EXISTS geotag_show_timestamp BOOLEAN NOT NULL DEFAULT TRUE,
+  ADD COLUMN IF NOT EXISTS google_drive_links JSONB NOT NULL DEFAULT '[]'::jsonb,
+  ADD COLUMN IF NOT EXISTS active_drive_id TEXT NOT NULL DEFAULT '';
+
+-- Indeks Performa Kueri
+CREATE INDEX IF NOT EXISTS idx_ekinerja_rhk_user ON public.ekinerja_rhk(id_user);
+CREATE INDEX IF NOT EXISTS idx_ekinerja_realisasi_user_rhk ON public.ekinerja_realisasi(id_user, id_rhk);
+CREATE INDEX IF NOT EXISTS idx_ekinerja_realisasi_tanggal ON public.ekinerja_realisasi(id_user, tanggal);
+CREATE INDEX IF NOT EXISTS idx_ekinerja_attachments_user ON public.ekinerja_attachments(id_user);
+CREATE INDEX IF NOT EXISTS idx_ekinerja_finalized_user ON public.ekinerja_finalized_reports(id_user, tanggal);
+CREATE INDEX IF NOT EXISTS idx_ekinerja_orders_user ON public.ekinerja_orders(id_user);
+CREATE INDEX IF NOT EXISTS idx_ekinerja_messages_user ON public.ekinerja_messages(id_user);
+
+-- Catatan Akses Server (Opsional):
+-- Direkomendasikan menggunakan SUPABASE_SERVICE_ROLE_KEY pada environment server (Settings > Secrets).
+-- Jika menggunakan Publishable/Anon Key dan RLS aktif pada tabel, pastikan kebijakan akses server-side
+-- tersedia atau nonaktifkan RLS pada tabel di atas bila seluruh akses hanya melalui backend Express.

@@ -1,0 +1,1370 @@
+import {
+  EkinerjaDatabase,
+  ExcelAnalysisData,
+  ExcelCategoryStat,
+  ExcelNumericStat,
+  MasterRHK,
+  PaperOrientation,
+  PaperSize,
+  RealisasiKinerja,
+  ShiftKerja,
+  SupabaseTableSummary,
+  UserProfile,
+} from '../types/ekinerja';
+
+export function matchBestRhk(keyword: string, rhkList: MasterRHK[]): MasterRHK | null {
+  if (!rhkList.length) return null;
+  const words = String(keyword || '')
+    .toLowerCase()
+    .split(/\W+/)
+    .filter((w) => w.length > 3);
+
+  if (!words.length) return rhkList[0];
+
+  let best: MasterRHK = rhkList[0];
+  let maxScore = -1;
+
+  for (const r of rhkList) {
+    const haystack = `${r.Rencana_Hasil_Kerja} ${r.Rencana_Aksi || ''}`.toLowerCase();
+    let score = 0;
+    for (const w of words) {
+      if (haystack.includes(w)) score += 1;
+    }
+    if (score > maxScore) {
+      maxScore = score;
+      best = r;
+    }
+  }
+
+  return best;
+}
+
+export interface ShiftDefinition {
+  id: ShiftKerja;
+  label: string;
+  startTime: string;
+  endTime: string;
+}
+
+export const SHIFT_DEFINITIONS: ShiftDefinition[] = [
+  { id: 'Pagi', label: 'Pagi (07.00 - 15.30)', startTime: '07:00', endTime: '15:30' },
+  { id: 'Siang', label: 'Siang (15.00 - 23.00)', startTime: '15:00', endTime: '23:00' },
+  { id: 'Malam', label: 'Malam (23.00 - 07.00)', startTime: '23:00', endTime: '07:00' },
+];
+
+export function getShiftDefaultStartTime(shift: ShiftKerja): string {
+  const found = SHIFT_DEFINITIONS.find((s) => s.id === shift);
+  return found ? found.startTime : '07:00';
+}
+
+export function determineShift(jamStr: string): ShiftKerja {
+  const match = String(jamStr || '').match(/(\d{1,2})[.:](\d{2})/);
+  if (!match) return 'Pagi';
+  const hour = parseInt(match[1], 10);
+  const min = parseInt(match[2], 10);
+  if (Number.isNaN(hour) || Number.isNaN(min)) return 'Pagi';
+  const mins = hour * 60 + min;
+  if (mins >= 7 * 60 && mins < 15 * 60) return 'Pagi';
+  if (mins >= 15 * 60 && mins < 23 * 60) return 'Siang';
+  return 'Malam';
+}
+
+export function computeEndTime(startTime: string, durationMinutes: number): string {
+  const match = String(startTime || '').match(/^(\d{1,2})[:.](\d{2})$/);
+  if (!match) return '08:30';
+  const startHour = parseInt(match[1], 10);
+  const startMin = parseInt(match[2], 10);
+  if (
+    Number.isNaN(startHour) ||
+    Number.isNaN(startMin) ||
+    startHour < 0 ||
+    startHour > 23 ||
+    startMin < 0 ||
+    startMin > 59
+  ) {
+    return '08:30';
+  }
+  const safeDuration = Math.max(1, Math.round(Number(durationMinutes) || 0));
+  const totalMinutes = (startHour * 60 + startMin + safeDuration) % (24 * 60);
+  const endHour = Math.floor(totalMinutes / 60);
+  const endMin = totalMinutes % 60;
+  return `${String(endHour).padStart(2, '0')}:${String(endMin).padStart(2, '0')}`;
+}
+
+export function formatTimeRangeDot(startTime: string, durationMinutes: number): string {
+  const normalizedStart = String(startTime || '08:00').replace(':', '.');
+  const endTime = computeEndTime(startTime, durationMinutes).replace(':', '.');
+  const [sh = '08', sm = '00'] = normalizedStart.split('.');
+  const cleanStart = `${sh.padStart(2, '0')}.${sm.padStart(2, '0')}`;
+  return `${cleanStart} s/d ${endTime}`;
+}
+
+export function parseTimeAndDurationFromAi(
+  jamStr: string,
+): { startTime: string; durationMinutes: number } | null {
+  const matches = [...String(jamStr || '').matchAll(/(\d{1,2})[.:](\d{2})/g)];
+  if (!matches.length) return null;
+
+  const startHour = Math.min(23, Math.max(0, parseInt(matches[0][1], 10)));
+  const startMin = Math.min(59, Math.max(0, parseInt(matches[0][2], 10)));
+  const startTime = `${String(startHour).padStart(2, '0')}:${String(startMin).padStart(2, '0')}`;
+
+  if (matches.length >= 2) {
+    const endHour = Math.min(23, Math.max(0, parseInt(matches[1][1], 10)));
+    const endMin = Math.min(59, Math.max(0, parseInt(matches[1][2], 10)));
+    let diff = endHour * 60 + endMin - (startHour * 60 + startMin);
+    if (diff <= 0) diff += 24 * 60;
+    return {
+      startTime,
+      durationMinutes: Math.max(5, Math.min(720, diff)),
+    };
+  }
+
+  return { startTime, durationMinutes: 30 };
+}
+
+export function parseDurationMinutesFromRange(jamStr: string): number {
+  const matches = [...String(jamStr || '').matchAll(/(\d{1,2})[.:](\d{2})/g)];
+  if (matches.length < 2) return 0;
+  const startHour = Math.min(23, Math.max(0, parseInt(matches[0][1], 10)));
+  const startMin = Math.min(59, Math.max(0, parseInt(matches[0][2], 10)));
+  const endHour = Math.min(23, Math.max(0, parseInt(matches[1][1], 10)));
+  const endMin = Math.min(59, Math.max(0, parseInt(matches[1][2], 10)));
+  let diff = endHour * 60 + endMin - (startHour * 60 + startMin);
+  if (diff <= 0) diff += 24 * 60;
+  return Math.max(1, Math.min(1440, diff));
+}
+
+export function extractStartMinutesOfDay(jamStr: string): number {
+  const match = String(jamStr || '').match(/(\d{1,2})[.:](\d{2})/);
+  if (!match) return 0;
+  const h = Math.min(23, Math.max(0, parseInt(match[1], 10)));
+  const m = Math.min(59, Math.max(0, parseInt(match[2], 10)));
+  return h * 60 + m;
+}
+
+export function formatMinutesToHoursText(totalMinutes: number): string {
+  const safe = Math.max(0, Math.round(totalMinutes));
+  const hours = Math.floor(safe / 60);
+  const mins = safe % 60;
+  if (hours === 0) return `${mins} menit`;
+  if (mins === 0) return `${hours} jam`;
+  return `${hours} jam ${mins} menit`;
+}
+
+export interface DailyWorkSummary {
+  dateIso: string;
+  totalMinutes: number;
+  targetMinutes: number;
+  remainingMinutes: number;
+  progressPercent: number;
+  isComplete: boolean;
+  activitiesCount: number;
+  rhkCount: number;
+  totalHoursText: string;
+  remainingHoursText: string;
+}
+
+export function computeDailyWorkSummary(
+  realisasiList: RealisasiKinerja[],
+  userId: string,
+  dateIso: string,
+  targetMinutes = 480,
+): DailyWorkSummary {
+  const dayItems = realisasiList.filter(
+    (item) => item.ID_User === userId && item.Tanggal === dateIso,
+  );
+
+  const totalMinutes = dayItems.reduce(
+    (sum, item) => sum + parseDurationMinutesFromRange(item.Jam_Kegiatan),
+    0,
+  );
+  const rhkCount = new Set(dayItems.map((i) => i.ID_RHK)).size;
+  const remainingMinutes = Math.max(0, targetMinutes - totalMinutes);
+  const progressPercent = Math.min(100, Math.round((totalMinutes / Math.max(1, targetMinutes)) * 100));
+
+  return {
+    dateIso,
+    totalMinutes,
+    targetMinutes,
+    remainingMinutes,
+    progressPercent,
+    isComplete: totalMinutes >= targetMinutes,
+    activitiesCount: dayItems.length,
+    rhkCount,
+    totalHoursText: formatMinutesToHoursText(totalMinutes),
+    remainingHoursText: formatMinutesToHoursText(remainingMinutes),
+  };
+}
+
+function extractChronologicalMinutes(item: Pick<RealisasiKinerja, 'Jam_Kegiatan' | 'Shift_Kerja'>): number {
+  const mins = extractStartMinutesOfDay(item.Jam_Kegiatan);
+  if (item.Shift_Kerja === 'Malam' && mins < 7 * 60) {
+    return mins + 24 * 60;
+  }
+  return mins;
+}
+
+export function sortRealisasiSequentially(list: RealisasiKinerja[]): RealisasiKinerja[] {
+  return [...list].sort((a, b) => {
+    const dateCmp = String(a.Tanggal || '').localeCompare(String(b.Tanggal || ''));
+    if (dateCmp !== 0) return dateCmp;
+
+    const startA = extractChronologicalMinutes(a);
+    const startB = extractChronologicalMinutes(b);
+    if (startA !== startB) return startA - startB;
+
+    const orderA = Number(a.Urutan ?? Number.MAX_SAFE_INTEGER);
+    const orderB = Number(b.Urutan ?? Number.MAX_SAFE_INTEGER);
+    if (orderA !== orderB) return orderA - orderB;
+
+    const createdCmp = String(a.Created_At || '').localeCompare(String(b.Created_At || ''));
+    if (createdCmp !== 0) return createdCmp;
+
+    return String(a.ID_Laporan || '').localeCompare(String(b.ID_Laporan || ''));
+  });
+}
+
+export function getLastEndTimeForDate(
+  realisasiList: RealisasiKinerja[],
+  userId: string,
+  dateIso: string,
+  shiftFilter?: ShiftKerja,
+): string | null {
+  const dayItems = sortRealisasiSequentially(
+    realisasiList.filter(
+      (item) =>
+        item.ID_User === userId &&
+        item.Tanggal === dateIso &&
+        (!shiftFilter || item.Shift_Kerja === shiftFilter),
+    ),
+  );
+  if (!dayItems.length) return null;
+  const last = dayItems[dayItems.length - 1];
+  const matches = [...String(last.Jam_Kegiatan || '').matchAll(/(\d{1,2})[.:](\d{2})/g)];
+  if (matches.length >= 2) {
+    const h = String(parseInt(matches[1][1], 10)).padStart(2, '0');
+    const m = String(parseInt(matches[1][2], 10)).padStart(2, '0');
+    return `${h}:${m}`;
+  }
+  return null;
+}
+
+export function resolveNextActivitySchedule(params: {
+  realisasiList: RealisasiKinerja[];
+  userId: string;
+  dateIso: string;
+  preferredShift?: ShiftKerja;
+  fallbackShift?: ShiftKerja;
+}): { startTime: string; shift: ShiftKerja; continuedFromPrevious: boolean } {
+  const { realisasiList, userId, dateIso, preferredShift, fallbackShift = 'Pagi' } = params;
+
+  if (preferredShift) {
+    const shiftEnd = getLastEndTimeForDate(realisasiList, userId, dateIso, preferredShift);
+    if (shiftEnd) {
+      return { startTime: shiftEnd, shift: preferredShift, continuedFromPrevious: true };
+    }
+    return {
+      startTime: getShiftDefaultStartTime(preferredShift),
+      shift: preferredShift,
+      continuedFromPrevious: false,
+    };
+  }
+
+  const dayItems = sortRealisasiSequentially(
+    realisasiList.filter((item) => item.ID_User === userId && item.Tanggal === dateIso),
+  );
+  if (dayItems.length > 0) {
+    const last = dayItems[dayItems.length - 1];
+    const lastEnd = getLastEndTimeForDate(realisasiList, userId, dateIso);
+    if (lastEnd) {
+      const [hStr = '7', mStr = '0'] = lastEnd.split(':');
+      const endMins = parseInt(hStr, 10) * 60 + parseInt(mStr, 10);
+      let nextShift = determineShift(lastEnd);
+      if (last.Shift_Kerja === 'Pagi' && endMins >= 7 * 60 && endMins < 15 * 60 + 30) {
+        nextShift = 'Pagi';
+      } else if (last.Shift_Kerja === 'Siang' && endMins >= 15 * 60 && endMins < 23 * 60) {
+        nextShift = 'Siang';
+      } else if (last.Shift_Kerja === 'Malam' && (endMins >= 23 * 60 || endMins < 7 * 60)) {
+        nextShift = 'Malam';
+      }
+      return { startTime: lastEnd, shift: nextShift, continuedFromPrevious: true };
+    }
+  }
+
+  return {
+    startTime: getShiftDefaultStartTime(fallbackShift),
+    shift: fallbackShift,
+    continuedFromPrevious: false,
+  };
+}
+
+export function checkAccountSubscriptionStatus(
+  user: Pick<UserProfile, 'Expires_At' | 'Is_Active' | 'Role'>,
+  referenceDateIso = new Date().toISOString().slice(0, 10),
+): { allowed: boolean; expired: boolean; disabled: boolean; daysRemaining: number | null } {
+  if (user.Role === 'Admin') {
+    return { allowed: true, expired: false, disabled: false, daysRemaining: null };
+  }
+  const disabled = user.Is_Active === false;
+  if (!user.Expires_At) {
+    return { allowed: !disabled, expired: false, disabled, daysRemaining: null };
+  }
+  const refMs = new Date(`${referenceDateIso}T00:00:00Z`).getTime();
+  const expMs = new Date(`${user.Expires_At}T00:00:00Z`).getTime();
+  if (Number.isNaN(refMs) || Number.isNaN(expMs)) {
+    return { allowed: !disabled, expired: false, disabled, daysRemaining: null };
+  }
+  const diffDays = Math.floor((expMs - refMs) / (24 * 60 * 60 * 1000));
+  const expired = diffDays < 0;
+  return {
+    allowed: !disabled && !expired,
+    expired,
+    disabled,
+    daysRemaining: diffDays,
+  };
+}
+
+export function addMonthsToIsoDate(baseIso: string, months: number): string {
+  const parts = String(baseIso || '').split('-').map((n) => parseInt(n, 10));
+  const baseDate =
+    parts.length === 3 && !parts.some(Number.isNaN)
+      ? new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]))
+      : new Date();
+  const target = new Date(
+    Date.UTC(baseDate.getUTCFullYear(), baseDate.getUTCMonth() + months, baseDate.getUTCDate()),
+  );
+  return target.toISOString().slice(0, 10);
+}
+
+export function computeRhkProgress(
+  rhk: MasterRHK,
+  realisasiList: RealisasiKinerja[],
+): { realized: number; target: number; percentage: number } {
+  const realized = realisasiList
+    .filter((l) => l.ID_RHK === rhk.ID_RHK)
+    .reduce((acc, cur) => acc + Number(cur.Kuantitas_Realisasi || 0), 0);
+
+  const target = Math.max(1, Number(rhk.Target_Kuantitas || 1));
+  const percentage = Math.min(100, Math.round((realized / target) * 100));
+
+  return { realized, target, percentage };
+}
+
+export function aggregateMonthlyCounts(
+  realisasiList: RealisasiKinerja[],
+  yearFilter?: number,
+): number[] {
+  const counts = new Array<number>(12).fill(0);
+  for (const item of realisasiList) {
+    if (!item.Tanggal) continue;
+    const parts = String(item.Tanggal).split('-');
+    if (parts.length < 2) continue;
+    const y = parseInt(parts[0], 10);
+    const m = parseInt(parts[1], 10) - 1;
+    if (yearFilter && y !== yearFilter) continue;
+    if (m >= 0 && m < 12) {
+      counts[m] += Number(item.Kuantitas_Realisasi || 1);
+    }
+  }
+  return counts;
+}
+
+export function formatTanggalIndoShort(isoDate: string): string {
+  if (!isoDate) return '-';
+  const parts = String(isoDate).split('-');
+  if (parts.length !== 3) return isoDate;
+  return `${parts[2]}-${parts[1]}-${parts[0]}`;
+}
+
+const INDO_MONTH_NAMES: Record<string, string> = {
+  '01': 'Januari',
+  '02': 'Februari',
+  '03': 'Maret',
+  '04': 'April',
+  '05': 'Mei',
+  '06': 'Juni',
+  '07': 'Juli',
+  '08': 'Agustus',
+  '09': 'September',
+  '10': 'Oktober',
+  '11': 'November',
+  '12': 'Desember',
+};
+
+const INDO_WEEKDAYS = [
+  'Minggu',
+  'Senin',
+  'Selasa',
+  'Rabu',
+  'Kamis',
+  'Jumat',
+  'Sabtu',
+];
+
+export function formatFinalReportTitle(rhkLabel: string, isoDate: string): string {
+  const parts = String(isoDate || '').split('-').map((p) => parseInt(p, 10));
+  if (parts.length !== 3 || parts.some(Number.isNaN)) {
+    return `${rhkLabel} - ${isoDate}`;
+  }
+  const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+  const weekday = INDO_WEEKDAYS[dt.getUTCDay()] || 'Hari';
+  const monthKey = String(parts[1]).padStart(2, '0');
+  const monthName = INDO_MONTH_NAMES[monthKey] || monthKey;
+  return `${rhkLabel} - ${weekday}, ${parts[2]} ${monthName} ${parts[0]}`;
+}
+
+export function formatPeriodeBulanTahun(
+  filterBulan: string,
+  periodeTahun: number,
+  lapRhk: Pick<RealisasiKinerja, 'Tanggal'>[],
+  fallbackMonth?: string,
+): string {
+  if (filterBulan !== 'ALL') {
+    const label = INDO_MONTH_NAMES[filterBulan] || filterBulan;
+    return `Periode : ${label} ${periodeTahun}`;
+  }
+
+  const months = Array.from(
+    new Set(
+      lapRhk
+        .map((item) => String(item.Tanggal || '').split('-')[1])
+        .filter((m): m is string => Boolean(m && INDO_MONTH_NAMES[m])),
+    ),
+  ).sort();
+
+  if (months.length === 1) {
+    return `Periode : ${INDO_MONTH_NAMES[months[0]]} ${periodeTahun}`;
+  }
+
+  if (months.length > 1) {
+    const first = INDO_MONTH_NAMES[months[0]];
+    const last = INDO_MONTH_NAMES[months[months.length - 1]];
+    return `Periode : ${first} - ${last} ${periodeTahun}`;
+  }
+
+  const currentMonthKey =
+    fallbackMonth && INDO_MONTH_NAMES[fallbackMonth]
+      ? fallbackMonth
+      : String(new Date().getMonth() + 1).padStart(2, '0');
+  return `Periode : ${INDO_MONTH_NAMES[currentMonthKey]} ${periodeTahun}`;
+}
+
+export function getPaperDimensionsMm(
+  size: PaperSize = 'A4',
+  orientation: PaperOrientation = 'portrait',
+): { widthMm: number; heightMm: number; cssSize: string } {
+  const base =
+    size === 'F4'
+      ? { w: 215, h: 330, label: '215mm 330mm' }
+      : size === 'Letter'
+        ? { w: 215.9, h: 279.4, label: 'letter' }
+        : { w: 210, h: 297, label: 'A4' };
+
+  if (orientation === 'landscape') {
+    return {
+      widthMm: base.h,
+      heightMm: base.w,
+      cssSize: size === 'F4' ? '330mm 215mm' : `${base.label} landscape`,
+    };
+  }
+
+  return {
+    widthMm: base.w,
+    heightMm: base.h,
+    cssSize: size === 'F4' ? '215mm 330mm' : `${base.label} portrait`,
+  };
+}
+
+export function buildFallbackNarrative(keyword: string, matchedRhk: MasterRHK | null): string {
+  const cleanKeyword = String(keyword || '').trim() || 'kegiatan kedinasan';
+  const aksiInfo =
+    matchedRhk && matchedRhk.Rencana_Aksi
+      ? ` dengan mengacu pada rencana aksi ${matchedRhk.Rencana_Aksi.toLowerCase()}`
+      : '';
+  return `Melaksanakan ${cleanKeyword}${aksiInfo} secara sistematis, terukur, dan akuntabel sesuai standar operasional prosedur serta mendokumentasikan capaian pelaksanaannya sebagai instrumen pertanggungjawaban administrasi kinerja.`;
+}
+
+export function analyzeTabularRows(
+  jsonRows: Record<string, unknown>[],
+  fileName: string,
+  sheetName: string,
+): ExcelAnalysisData {
+  if (!jsonRows.length) {
+    throw new Error('Berkas Excel kosong atau tidak memiliki baris data.');
+  }
+
+  const headers = Object.keys(jsonRows[0]);
+  const totalRows = jsonRows.length;
+  const numericStats: ExcelNumericStat[] = [];
+  const categoryStats: ExcelCategoryStat[] = [];
+
+  for (const col of headers) {
+    const isIdOrNo = /^(no|nomor|id|nip|nik|tahun)$/i.test(col.trim());
+    if (isIdOrNo) continue;
+
+    const values = jsonRows
+      .map((r) => r[col])
+      .filter((v) => v !== '' && v !== null && v !== undefined);
+
+    const nums = values
+      .map((v) => Number(String(v).replace(/,/g, '')))
+      .filter((n) => !Number.isNaN(n));
+
+    if (nums.length >= Math.max(1, Math.floor(values.length * 0.6))) {
+      const sum = nums.reduce((a, b) => a + b, 0);
+      const avg = sum / nums.length;
+      const max = Math.max(...nums);
+      const min = Math.min(...nums);
+      numericStats.push({
+        kolom: col,
+        total: Number(sum.toFixed(2)),
+        rataRata: Number(avg.toFixed(2)),
+        maksimum: max,
+        minimum: min,
+      });
+    } else if (values.length > 0 && values.length <= 500) {
+      const freq: Record<string, number> = {};
+      for (const v of values) {
+        const key = String(v).trim();
+        freq[key] = (freq[key] || 0) + 1;
+      }
+      const uniqueKeys = Object.keys(freq);
+      if (uniqueKeys.length >= 2 && uniqueKeys.length <= 15) {
+        const breakdown = uniqueKeys
+          .sort((a, b) => freq[b] - freq[a])
+          .slice(0, 5)
+          .map((k) => `${k}: ${freq[k]} (${Math.round((freq[k] / values.length) * 100)}%)`)
+          .join(', ');
+        categoryStats.push({ kolom: col, ringkasan: breakdown });
+      }
+    }
+  }
+
+  const insightParts: string[] = [
+    `Berdasarkan analisis data pada berkas "${fileName}" (Sheet: ${sheetName}), teridentifikasi sebanyak ${totalRows} entri data dengan ${headers.length} variabel indikator (${headers.join(', ')}).`,
+  ];
+
+  if (numericStats.length) {
+    const topNum = numericStats
+      .map(
+        (n) =>
+          `variabel "${n.kolom}" mencatatkan akumulasi sebesar ${n.total.toLocaleString('id-ID')} dengan rerata ${n.rataRata.toLocaleString('id-ID')} (rentang ${n.minimum} s/d ${n.maksimum})`,
+      )
+      .join('; ');
+    insightParts.push(`Evaluasi kuantitatif menunjukkan bahwa ${topNum}.`);
+  }
+
+  if (categoryStats.length) {
+    const topCat = categoryStats
+      .slice(0, 2)
+      .map((c) => `distribusi kategori "${c.kolom}" mencakup ${c.ringkasan}`)
+      .join('; ');
+    insightParts.push(`Secara deskriptif-kategorikal, ${topCat}.`);
+  }
+
+  const sanitizedSamples = jsonRows.slice(0, 15).map((row) => {
+    const out: Record<string, string | number> = {};
+    for (const h of headers) {
+      const val = row[h];
+      out[h] = typeof val === 'number' ? val : String(val ?? '');
+    }
+    return out;
+  });
+
+  return {
+    fileName,
+    sheetName,
+    analyzedAt: new Date().toLocaleDateString('id-ID', {
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+    }),
+    totalRows,
+    headers,
+    numericStats,
+    categoryStats,
+    insight: insightParts.join(' '),
+    sampleRows: sanitizedSamples,
+  };
+}
+
+export interface RentalPackageOption {
+  months: number;
+  label: string;
+  discountPercent: number;
+}
+
+export const RENTAL_PACKAGES: RentalPackageOption[] = [
+  { months: 1, label: 'Paket Bulanan (1 Bulan)', discountPercent: 0 },
+  { months: 3, label: 'Paket Triwulan (3 Bulan)', discountPercent: 10 },
+  { months: 6, label: 'Paket Semester (6 Bulan)', discountPercent: 15 },
+  { months: 12, label: 'Paket Tahunan (12 Bulan)', discountPercent: 25 },
+];
+
+export function calculatePackageInvoicePricing(
+  durationMonths: number,
+  monthlyPriceIdr = 50000,
+): {
+  durationMonths: number;
+  packageLabel: string;
+  monthlyRate: number;
+  discountPercent: number;
+  subtotal: number;
+  totalAmount: number;
+} {
+  const safeMonthly = Math.max(1000, Math.round(Number(monthlyPriceIdr) || 50000));
+  const pkg = RENTAL_PACKAGES.find((p) => p.months === durationMonths);
+  const safeMonths = pkg ? pkg.months : Math.max(1, Math.min(24, Math.round(durationMonths || 1)));
+  const discountPercent = pkg ? pkg.discountPercent : 0;
+  const subtotal = safeMonthly * safeMonths;
+  const totalAmount = Math.round(subtotal * ((100 - discountPercent) / 100));
+  return {
+    durationMonths: safeMonths,
+    packageLabel: pkg ? pkg.label : `Paket Sewa (${safeMonths} Bulan)`,
+    monthlyRate: safeMonthly,
+    discountPercent,
+    subtotal,
+    totalAmount,
+  };
+}
+
+export function formatRupiah(amount: number): string {
+  const safe = Math.round(Number(amount) || 0);
+  return `Rp ${safe.toLocaleString('id-ID')}`;
+}
+
+export function generateInvoiceNumber(dateIso: string, sequenceSeed: number): string {
+  const compactDate = String(dateIso || new Date().toISOString().slice(0, 10)).replace(/-/g, '');
+  const seq = String(Math.max(1, sequenceSeed)).padStart(4, '0');
+  return `INV-${compactDate}-${seq}`;
+}
+
+export function computeDueDateIso(orderDateIso: string, days = 3): string {
+  const parts = String(orderDateIso || '').split('-').map((p) => parseInt(p, 10));
+  const base =
+    parts.length === 3 && !parts.some(Number.isNaN)
+      ? new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]))
+      : new Date();
+  base.setUTCDate(base.getUTCDate() + Math.max(1, days));
+  return base.toISOString().slice(0, 10);
+}
+
+export function summarizeUserBills(
+  orders: { Status_Pembayaran: string; Total_Tagihan: number }[],
+): {
+  unpaidCount: number;
+  unpaidTotal: number;
+  pendingCount: number;
+  paidCount: number;
+  paidTotal: number;
+} {
+  let unpaidCount = 0;
+  let unpaidTotal = 0;
+  let pendingCount = 0;
+  let paidCount = 0;
+  let paidTotal = 0;
+
+  for (const o of orders) {
+    if (o.Status_Pembayaran === 'Belum Dibayar') {
+      unpaidCount += 1;
+      unpaidTotal += Number(o.Total_Tagihan || 0);
+    } else if (o.Status_Pembayaran === 'Menunggu Verifikasi') {
+      pendingCount += 1;
+      unpaidTotal += Number(o.Total_Tagihan || 0);
+    } else if (o.Status_Pembayaran === 'Lunas') {
+      paidCount += 1;
+      paidTotal += Number(o.Total_Tagihan || 0);
+    }
+  }
+  return { unpaidCount, unpaidTotal, pendingCount, paidCount, paidTotal };
+}
+
+export const SUPABASE_SCHEMA_TABLES: { tableName: string; label: string }[] = [
+  { tableName: 'ekinerja_users', label: 'Akun & Masa Sewa Pengguna' },
+  { tableName: 'ekinerja_rhk', label: 'Master RHK & Target' },
+  { tableName: 'ekinerja_realisasi', label: 'Realisasi Kinerja Harian' },
+  { tableName: 'ekinerja_attachments', label: 'Lampiran Analisis Dokumen' },
+  { tableName: 'ekinerja_finalized_reports', label: 'Arsip Laporan Harian Final' },
+  { tableName: 'ekinerja_orders', label: 'Pemesanan & Invoice Sewa' },
+  { tableName: 'ekinerja_messages', label: 'Kotak Pesan Admin' },
+  { tableName: 'ekinerja_settings', label: 'Pengaturan Kop, Geotag, Drive & Bayar' },
+];
+
+export function maskSupabaseHost(rawUrl: string): string {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) return '';
+  try {
+    const parsed = new URL(clean);
+    const host = parsed.hostname;
+    if (host.length <= 12) return `${parsed.protocol}//${host}`;
+    return `${parsed.protocol}//${host.slice(0, 6)}***${host.slice(-12)}`;
+  } catch {
+    return clean.slice(0, 18) + '...';
+  }
+}
+
+export function buildDatabaseSyncSummary(
+  db: Pick<
+    EkinerjaDatabase,
+    'users' | 'rhk' | 'realisasi' | 'attachments' | 'finalizedReports' | 'orders' | 'messages'
+  >,
+  remoteStatusByTable?: Record<string, { exists: boolean; count: number | null }>,
+): SupabaseTableSummary[] {
+  const counts: Record<string, number> = {
+    ekinerja_users: db.users?.length || 0,
+    ekinerja_rhk: db.rhk?.length || 0,
+    ekinerja_realisasi: db.realisasi?.length || 0,
+    ekinerja_attachments: db.attachments?.length || 0,
+    ekinerja_finalized_reports: db.finalizedReports?.length || 0,
+    ekinerja_orders: db.orders?.length || 0,
+    ekinerja_messages: db.messages?.length || 0,
+    ekinerja_settings: 1,
+  };
+
+  return SUPABASE_SCHEMA_TABLES.map((tbl) => {
+    const remote = remoteStatusByTable?.[tbl.tableName];
+    return {
+      tableName: tbl.tableName,
+      label: tbl.label,
+      localCount: counts[tbl.tableName] ?? 0,
+      remoteCount: remote ? remote.count : null,
+      tableExists: remote ? remote.exists : null,
+    };
+  });
+}
+
+export function parseBackupJsonSafely(jsonText: string): Partial<EkinerjaDatabase> {
+  const trimmed = String(jsonText || '').trim();
+  if (!trimmed) {
+    throw new Error('Berkas cadangan JSON kosong.');
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    throw new Error('Format berkas JSON tidak valid.');
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Struktur objek cadangan E-Kinerja tidak dikenali.');
+  }
+  const obj = parsed as Partial<EkinerjaDatabase>;
+  if (!Array.isArray(obj.rhk) && !Array.isArray(obj.realisasi) && !obj.settings) {
+    throw new Error('Berkas JSON tidak memuat data E-Kinerja (rhk/realisasi/settings).');
+  }
+  return obj;
+}
+
+export function classifySupabaseWriteProbeError(
+  code?: string | null,
+  message?: string | null,
+): { writeAllowed: boolean; rlsBlocked: boolean } {
+  const cleanCode = String(code || '').trim();
+  const cleanMsg = String(message || '').toLowerCase();
+  if (cleanCode === '42501' || cleanMsg.includes('row-level security') || cleanMsg.includes('permission denied')) {
+    return { writeAllowed: false, rlsBlocked: true };
+  }
+  // 23502 = not_null_violation (RLS passed, NOT NULL rejected dummy probe without inserting)
+  if (!cleanCode || cleanCode === '23502') {
+    return { writeAllowed: true, rlsBlocked: false };
+  }
+  return { writeAllowed: false, rlsBlocked: false };
+}
+
+export interface RhkSpreadsheetRow {
+  Periode_Tahun: number;
+  Jenis_RHK: 'Utama' | 'Tambahan';
+  Rencana_Hasil_Kerja: string;
+  Rencana_Aksi: string;
+  Target_Kuantitas: number;
+  Satuan: string;
+}
+
+export function buildRhkExportRows(rhkList: MasterRHK[]): RhkSpreadsheetRow[] {
+  return rhkList.map((r) => ({
+    Periode_Tahun: Number(r.Periode_Tahun || 2026),
+    Jenis_RHK: r.Jenis_RHK === 'Tambahan' ? 'Tambahan' : 'Utama',
+    Rencana_Hasil_Kerja: r.Rencana_Hasil_Kerja,
+    Rencana_Aksi: r.Rencana_Aksi || '',
+    Target_Kuantitas: Math.max(1, Number(r.Target_Kuantitas || 1)),
+    Satuan: r.Satuan || 'Laporan',
+  }));
+}
+
+function readRowField(row: Record<string, unknown>, candidates: string[]): unknown {
+  const normalizedMap = new Map<string, unknown>();
+  for (const [k, v] of Object.entries(row)) {
+    normalizedMap.set(k.trim().toLowerCase().replace(/[\s_-]+/g, ''), v);
+  }
+  for (const candidate of candidates) {
+    const normKey = candidate.toLowerCase().replace(/[\s_-]+/g, '');
+    if (normalizedMap.has(normKey)) {
+      return normalizedMap.get(normKey);
+    }
+  }
+  return undefined;
+}
+
+export function parseImportedRhkEntries(
+  rawInput: unknown,
+  userId: string,
+): Omit<MasterRHK, 'ID_RHK'>[] {
+  let rows: unknown[] = [];
+  if (Array.isArray(rawInput)) {
+    rows = rawInput;
+  } else if (rawInput && typeof rawInput === 'object') {
+    const obj = rawInput as { rhk?: unknown; items?: unknown; data?: unknown };
+    if (Array.isArray(obj.rhk)) rows = obj.rhk;
+    else if (Array.isArray(obj.items)) rows = obj.items;
+    else if (Array.isArray(obj.data)) rows = obj.data;
+  }
+
+  const parsed: Omit<MasterRHK, 'ID_RHK'>[] = [];
+  for (const rawRow of rows) {
+    if (!rawRow || typeof rawRow !== 'object' || Array.isArray(rawRow)) continue;
+    const row = rawRow as Record<string, unknown>;
+    const rawRhkText = readRowField(row, [
+      'Rencana_Hasil_Kerja',
+      'Rencana Hasil Kerja',
+      'Rencana Hasil Kerja (RHK)',
+      'RHK',
+      'rencana',
+    ]);
+    const rencanaHasilKerja = String(rawRhkText ?? '').trim();
+    if (!rencanaHasilKerja) continue;
+
+    const rawAksi = readRowField(row, [
+      'Rencana_Aksi',
+      'Rencana Aksi',
+      'Rencana Aksi Tiap RHK',
+      'Aksi',
+    ]);
+    const rencanaAksi = String(rawAksi ?? '').trim();
+
+    const rawTahun = readRowField(row, ['Periode_Tahun', 'Tahun Periode', 'Tahun', 'Periode']);
+    const parsedTahun = parseInt(String(rawTahun ?? '2026'), 10);
+    const periodeTahun =
+      !Number.isNaN(parsedTahun) && parsedTahun >= 2020 && parsedTahun <= 2100 ? parsedTahun : 2026;
+
+    const rawJenis = String(readRowField(row, ['Jenis_RHK', 'Jenis RHK', 'Jenis']) ?? 'Utama')
+      .trim()
+      .toLowerCase();
+    const jenisRhk: 'Utama' | 'Tambahan' = rawJenis.includes('tambahan') ? 'Tambahan' : 'Utama';
+
+    const rawTarget = readRowField(row, ['Target_Kuantitas', 'Target Kuantitas', 'Target']);
+    const parsedTarget = Number(rawTarget);
+    const targetKuantitas =
+      !Number.isNaN(parsedTarget) && parsedTarget >= 1 ? Math.round(parsedTarget) : 12;
+
+    const rawSatuan = String(readRowField(row, ['Satuan', 'Unit']) ?? '').trim();
+    const satuan = rawSatuan || 'Laporan';
+
+    const rawExcelJson = String(readRowField(row, ['Analisis_Excel_JSON']) ?? '').trim();
+
+    parsed.push({
+      ID_User: userId,
+      Periode_Tahun: periodeTahun,
+      Jenis_RHK: jenisRhk,
+      Rencana_Hasil_Kerja: rencanaHasilKerja,
+      Rencana_Aksi: rencanaAksi || 'Melaksanakan target rencana hasil kerja secara terukur dan akuntabel',
+      Target_Kuantitas: targetKuantitas,
+      Satuan: satuan,
+      Analisis_Excel_JSON: rawExcelJson,
+    });
+  }
+
+  if (!parsed.length) {
+    throw new Error(
+      'Tidak ada baris RHK valid yang ditemukan. Pastikan kolom "Rencana_Hasil_Kerja" terisi.',
+    );
+  }
+  return parsed;
+}
+
+export function mergeImportedRhkList(
+  existingRhk: MasterRHK[],
+  userId: string,
+  entries: Omit<MasterRHK, 'ID_RHK'>[],
+  idSeed = Date.now(),
+): { nextRhk: MasterRHK[]; addedCount: number; updatedCount: number } {
+  const nextRhk = existingRhk.map((item) => ({ ...item }));
+  let addedCount = 0;
+  let updatedCount = 0;
+
+  entries.forEach((entry, index) => {
+    const normText = entry.Rencana_Hasil_Kerja.trim().toLowerCase();
+    const existingIdx = nextRhk.findIndex(
+      (r) =>
+        r.ID_User === userId &&
+        Number(r.Periode_Tahun) === Number(entry.Periode_Tahun) &&
+        r.Rencana_Hasil_Kerja.trim().toLowerCase() === normText,
+    );
+
+    if (existingIdx >= 0) {
+      nextRhk[existingIdx] = {
+        ...nextRhk[existingIdx],
+        Jenis_RHK: entry.Jenis_RHK,
+        Rencana_Aksi: entry.Rencana_Aksi,
+        Target_Kuantitas: entry.Target_Kuantitas,
+        Satuan: entry.Satuan,
+        Analisis_Excel_JSON: entry.Analisis_Excel_JSON || nextRhk[existingIdx].Analisis_Excel_JSON,
+      };
+      updatedCount += 1;
+    } else {
+      nextRhk.push({
+        ...entry,
+        ID_User: userId,
+        ID_RHK: `RHK-${String(idSeed).slice(-6)}-${index + 1}`,
+      });
+      addedCount += 1;
+    }
+  });
+
+  return { nextRhk, addedCount, updatedCount };
+}
+
+export function formatGeminiFriendlyError(errInput: unknown): {
+  userMessage: string;
+  isTransientOverload: boolean;
+  statusCode: number;
+} {
+  let rawMsg = '';
+  if (errInput instanceof Error) {
+    rawMsg = errInput.message || '';
+  } else if (typeof errInput === 'string') {
+    rawMsg = errInput;
+  } else if (errInput && typeof errInput === 'object') {
+    try {
+      rawMsg = JSON.stringify(errInput);
+    } catch {
+      rawMsg = String(errInput);
+    }
+  }
+
+  let parsedCode = 0;
+  let parsedStatus = '';
+  let parsedInnerMsg = '';
+
+  const jsonStart = rawMsg.indexOf('{');
+  if (jsonStart >= 0) {
+    try {
+      const obj = JSON.parse(rawMsg.slice(jsonStart)) as {
+        error?: { code?: number; message?: string; status?: string };
+        code?: number;
+        message?: string;
+        status?: string;
+      };
+      const target = obj.error || obj;
+      parsedCode = Number(target.code || 0);
+      parsedStatus = String(target.status || '');
+      parsedInnerMsg = String(target.message || '');
+    } catch {
+      // ignore non-JSON tail
+    }
+  }
+
+  const combined = `${rawMsg} ${parsedStatus} ${parsedInnerMsg}`.toLowerCase();
+
+  if (
+    parsedCode === 503 ||
+    parsedStatus === 'UNAVAILABLE' ||
+    combined.includes('high demand') ||
+    combined.includes('overloaded') ||
+    combined.includes('unavailable')
+  ) {
+    return {
+      userMessage:
+        'Server AI Gemini sedang mengalami lonjakan permintaan sementara (503). Sistem telah mencoba ulang otomatis — silakan klik "Coba Lagi AI" beberapa detik lagi atau gunakan "Templat Formal" agar pekerjaan Anda langsung tersimpan.',
+      isTransientOverload: true,
+      statusCode: 503,
+    };
+  }
+
+  if (parsedCode === 429 || combined.includes('resource_exhausted') || combined.includes('quota')) {
+    return {
+      userMessage:
+        'Kuota permintaan AI sementara mencapai batas (429). Silakan tunggu sejenak lalu coba lagi, atau klik "Templat Formal" untuk menyusun narasi akademis secara instan.',
+      isTransientOverload: true,
+      statusCode: 429,
+    };
+  }
+
+  if (
+    parsedCode === 401 ||
+    parsedCode === 403 ||
+    combined.includes('api_key_invalid') ||
+    combined.includes('permission_denied') ||
+    combined.includes('gemini_api_key')
+  ) {
+    return {
+      userMessage:
+        'Kunci API AI server belum dikonfigurasi atau tidak memiliki izin akses. Silakan periksa Settings > Secrets atau gunakan "Templat Formal".',
+      isTransientOverload: false,
+      statusCode: 403,
+    };
+  }
+
+  if (parsedCode === 404 || combined.includes('not_found')) {
+    return {
+      userMessage:
+        'Model AI yang diminta tidak tersedia (404). Silakan hubungi pengelola atau gunakan "Templat Formal".',
+      isTransientOverload: false,
+      statusCode: 404,
+    };
+  }
+
+  const cleanFallback = parsedInnerMsg || rawMsg || 'Gagal memproses layanan AI.';
+  return {
+    userMessage: `${cleanFallback} Anda tetap dapat menggunakan "Templat Formal" tanpa menunggu layanan AI.`,
+    isTransientOverload: parsedCode >= 500,
+    statusCode: parsedCode || 500,
+  };
+}
+
+export type RhkRealizationStatus =
+  | 'belum_sama_sekali'
+  | 'belum_bulan_ini'
+  | 'kurang_target'
+  | 'tercapai';
+
+export interface UnrealizedRhkItem {
+  rhk: MasterRHK;
+  rhkNumber: number;
+  realized: number;
+  target: number;
+  remaining: number;
+  percentage: number;
+  monthActivitiesCount: number;
+  status: RhkRealizationStatus;
+  statusLabel: string;
+}
+
+export interface UnrealizedRhkSummary {
+  totalRhk: number;
+  zeroRealizationCount: number;
+  noMonthlyActivityCount: number;
+  incompleteCount: number;
+  items: UnrealizedRhkItem[];
+  attentionItems: UnrealizedRhkItem[];
+}
+
+export function analyzeUnrealizedRhks(
+  rhkList: MasterRHK[],
+  realisasiList: RealisasiKinerja[],
+  userId: string,
+  referenceDateIso = new Date().toISOString().slice(0, 10),
+): UnrealizedRhkSummary {
+  const userRhk = rhkList.filter((r) => r.ID_User === userId);
+  const userLap = realisasiList.filter((l) => l.ID_User === userId);
+  const monthPrefix = String(referenceDateIso || '').slice(0, 7);
+
+  const items: UnrealizedRhkItem[] = userRhk.map((rhk, idx) => {
+    const progress = computeRhkProgress(rhk, userLap);
+    const remaining = Math.max(0, progress.target - progress.realized);
+    const monthActivitiesCount = monthPrefix
+      ? userLap.filter((l) => l.ID_RHK === rhk.ID_RHK && String(l.Tanggal || '').startsWith(monthPrefix))
+          .length
+      : 0;
+
+    let status: RhkRealizationStatus = 'tercapai';
+    let statusLabel = 'Target Tercapai';
+    if (progress.realized === 0) {
+      status = 'belum_sama_sekali';
+      statusLabel = 'Belum Terealisasi (0 Kegiatan)';
+    } else if (monthPrefix && monthActivitiesCount === 0 && remaining > 0) {
+      status = 'belum_bulan_ini';
+      statusLabel = `Belum Ada Laporan Bulan Ini (Kurang ${remaining} ${rhk.Satuan})`;
+    } else if (remaining > 0) {
+      status = 'kurang_target';
+      statusLabel = `Kurang ${remaining} ${rhk.Satuan} dari Target`;
+    }
+
+    return {
+      rhk,
+      rhkNumber: idx + 1,
+      realized: progress.realized,
+      target: progress.target,
+      remaining,
+      percentage: progress.percentage,
+      monthActivitiesCount,
+      status,
+      statusLabel,
+    };
+  });
+
+  const priorityOrder: Record<RhkRealizationStatus, number> = {
+    belum_sama_sekali: 0,
+    belum_bulan_ini: 1,
+    kurang_target: 2,
+    tercapai: 3,
+  };
+
+  const attentionItems = items
+    .filter((i) => i.status !== 'tercapai')
+    .sort((a, b) => priorityOrder[a.status] - priorityOrder[b.status] || a.percentage - b.percentage);
+
+  return {
+    totalRhk: items.length,
+    zeroRealizationCount: items.filter((i) => i.status === 'belum_sama_sekali').length,
+    noMonthlyActivityCount: items.filter((i) => i.status === 'belum_bulan_ini').length,
+    incompleteCount: attentionItems.length,
+    items,
+    attentionItems,
+  };
+}
+
+export interface DailyReportHistoryEntry {
+  dateIso: string;
+  formattedDate: string;
+  title: string;
+  rhkLabel: string;
+  activitiesCount: number;
+  rhkCount: number;
+  totalMinutes: number;
+  totalHoursText: string;
+  isComplete: boolean;
+  isFinalized: boolean;
+  driveTargetLabel?: string;
+  lastSavedAt?: string;
+}
+
+export function buildDailyReportHistory(
+  rhkList: MasterRHK[],
+  realisasiList: RealisasiKinerja[],
+  finalizedReports: {
+    ID_User: string;
+    Tanggal: string;
+    Title: string;
+    RHK_Label: string;
+    Total_Menit_Kerja: number;
+    Drive_Target_Label?: string;
+    Created_At: string;
+  }[],
+  userId: string,
+): DailyReportHistoryEntry[] {
+  const userRhk = rhkList.filter((r) => r.ID_User === userId);
+  const userLap = realisasiList.filter((l) => l.ID_User === userId);
+  const userFin = finalizedReports.filter((f) => f.ID_User === userId);
+
+  const dateSet = new Set<string>();
+  userLap.forEach((l) => {
+    if (l.Tanggal) dateSet.add(l.Tanggal);
+  });
+  userFin.forEach((f) => {
+    if (f.Tanggal) dateSet.add(f.Tanggal);
+  });
+
+  const sortedDates = Array.from(dateSet).sort((a, b) => b.localeCompare(a));
+
+  return sortedDates.map((dateIso) => {
+    const dayItems = userLap.filter((l) => l.Tanggal === dateIso);
+    const summary = computeDailyWorkSummary(userLap, userId, dateIso, 480);
+    const uniqueRhks = Array.from(new Set(dayItems.map((i) => i.ID_RHK)));
+    let rhkLabel = 'RHK Gabungan';
+    if (uniqueRhks.length === 1) {
+      const idx = userRhk.findIndex((r) => r.ID_RHK === uniqueRhks[0]);
+      rhkLabel = idx >= 0 ? `RHK ${idx + 1}` : 'RHK 1';
+    }
+    const latestFin = userFin.find((f) => f.Tanggal === dateIso);
+    return {
+      dateIso,
+      formattedDate: formatTanggalIndoShort(dateIso),
+      title: latestFin?.Title || formatFinalReportTitle(rhkLabel, dateIso),
+      rhkLabel: latestFin?.RHK_Label || rhkLabel,
+      activitiesCount: summary.activitiesCount,
+      rhkCount: summary.rhkCount,
+      totalMinutes: summary.totalMinutes || latestFin?.Total_Menit_Kerja || 0,
+      totalHoursText: summary.activitiesCount
+        ? summary.totalHoursText
+        : formatMinutesToHoursText(latestFin?.Total_Menit_Kerja || 0),
+      isComplete: summary.isComplete,
+      isFinalized: Boolean(latestFin),
+      driveTargetLabel: latestFin?.Drive_Target_Label,
+      lastSavedAt: latestFin?.Created_At,
+    };
+  });
+}
+
+export interface ConsolidatedRhkRowSummary {
+  rhk: MasterRHK;
+  rhkNumber: number;
+  periodActivitiesCount: number;
+  periodVolume: number;
+  periodMinutes: number;
+  periodHoursText: string;
+  target: number;
+  percentage: number;
+  statusLabel: string;
+}
+
+export interface ConsolidatedRhkReportData {
+  year: number;
+  monthFilter: string; // 'ALL' for full year, or '01'..'12'
+  periodLabel: string;
+  rhkSummaries: ConsolidatedRhkRowSummary[];
+  combinedActivities: RealisasiKinerja[];
+  totalActivities: number;
+  totalVolume: number;
+  totalTarget: number;
+  totalMinutes: number;
+  totalHoursText: string;
+  averagePercentage: number;
+}
+
+export function buildConsolidatedRhkReport(params: {
+  rhkList: MasterRHK[];
+  realisasiList: RealisasiKinerja[];
+  userId: string;
+  year: number;
+  monthFilter?: string;
+}): ConsolidatedRhkReportData {
+  const { rhkList, realisasiList, userId, year, monthFilter = 'ALL' } = params;
+  const userRhk = rhkList.filter((r) => r.ID_User === userId);
+  const yearPrefix = `${year}-`;
+
+  const periodActivities = sortRealisasiSequentially(
+    realisasiList.filter((l) => {
+      if (l.ID_User !== userId || !l.Tanggal) return false;
+      if (!String(l.Tanggal).startsWith(yearPrefix)) return false;
+      if (monthFilter !== 'ALL') {
+        const m = String(l.Tanggal).split('-')[1];
+        if (m !== monthFilter) return false;
+      }
+      return true;
+    }),
+  );
+
+  const rhkSummaries: ConsolidatedRhkRowSummary[] = userRhk.map((rhk, idx) => {
+    const matching = periodActivities.filter((l) => l.ID_RHK === rhk.ID_RHK);
+    const periodVolume = matching.reduce((sum, l) => sum + Number(l.Kuantitas_Realisasi || 0), 0);
+    const periodMinutes = matching.reduce(
+      (sum, l) => sum + parseDurationMinutesFromRange(l.Jam_Kegiatan),
+      0,
+    );
+    const target = Math.max(1, Number(rhk.Target_Kuantitas || 1));
+    const percentage = Math.min(100, Math.round((periodVolume / target) * 100));
+    const statusLabel =
+      periodVolume === 0
+        ? 'Belum Terealisasi'
+        : percentage >= 100
+          ? 'Target Tercapai'
+          : 'Dalam Progres';
+
+    return {
+      rhk,
+      rhkNumber: idx + 1,
+      periodActivitiesCount: matching.length,
+      periodVolume,
+      periodMinutes,
+      periodHoursText: formatMinutesToHoursText(periodMinutes),
+      target,
+      percentage,
+      statusLabel,
+    };
+  });
+
+  const totalActivities = periodActivities.length;
+  const totalVolume = rhkSummaries.reduce((sum, s) => sum + s.periodVolume, 0);
+  const totalTarget = rhkSummaries.reduce((sum, s) => sum + s.target, 0);
+  const totalMinutes = periodActivities.reduce(
+    (sum, l) => sum + parseDurationMinutesFromRange(l.Jam_Kegiatan),
+    0,
+  );
+  const averagePercentage = rhkSummaries.length
+    ? Math.round(rhkSummaries.reduce((sum, s) => sum + s.percentage, 0) / rhkSummaries.length)
+    : 0;
+
+  const monthName = monthFilter !== 'ALL' ? INDO_MONTH_NAMES[monthFilter] || monthFilter : '';
+  const periodLabel =
+    monthFilter === 'ALL'
+      ? `Periode : Tahun ${year} (Januari - Desember ${year})`
+      : `Periode : ${monthName} ${year}`;
+
+  return {
+    year,
+    monthFilter,
+    periodLabel,
+    rhkSummaries,
+    combinedActivities: periodActivities,
+    totalActivities,
+    totalVolume,
+    totalTarget,
+    totalMinutes,
+    totalHoursText: formatMinutesToHoursText(totalMinutes),
+    averagePercentage,
+  };
+}
+
+export function normalizeGoogleDriveLink(rawUrl: string): string {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) {
+    throw new Error('Link folder Google Drive wajib diisi.');
+  }
+  const withScheme = /^https?:\/\//i.test(clean) ? clean : `https://${clean}`;
+  let parsed: URL;
+  try {
+    parsed = new URL(withScheme);
+  } catch {
+    throw new Error('Format link Google Drive tidak valid.');
+  }
+  if (!['http:', 'https:'].includes(parsed.protocol)) {
+    throw new Error('Link Google Drive harus menggunakan protokol http atau https.');
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (!host.includes('google.com')) {
+    throw new Error('Masukkan tautan Google Drive yang valid (misal: https://drive.google.com/drive/folders/...).');
+  }
+  return parsed.toString();
+}
+
+export interface CameraMediaConstraintOption {
+  video:
+    | boolean
+    | {
+        facingMode?: { ideal: 'environment' | 'user' };
+        width?: { ideal: number };
+        height?: { ideal: number };
+      };
+  audio: false;
+}
+
+export function buildProgressiveCameraConstraints(
+  facingMode: 'environment' | 'user',
+): CameraMediaConstraintOption[] {
+  return [
+    {
+      video: {
+        facingMode: { ideal: facingMode },
+        width: { ideal: 1280 },
+        height: { ideal: 720 },
+      },
+      audio: false,
+    },
+    {
+      video: {
+        facingMode: { ideal: facingMode },
+      },
+      audio: false,
+    },
+    {
+      video: true,
+      audio: false,
+    },
+  ];
+}
+
+export function classifySupabaseSchemaColumnError(
+  code?: string | null,
+  message?: string | null,
+): boolean {
+  const cleanCode = String(code || '').trim().toUpperCase();
+  const cleanMsg = String(message || '').toLowerCase();
+  if (cleanCode === '42703' || cleanCode === 'PGRST204') {
+    return true;
+  }
+  return (
+    cleanMsg.includes('could not find the') ||
+    (cleanMsg.includes('column') && cleanMsg.includes('does not exist')) ||
+    cleanMsg.includes('schema cache')
+  );
+}

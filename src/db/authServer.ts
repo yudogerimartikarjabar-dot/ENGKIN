@@ -1,0 +1,319 @@
+import crypto from 'crypto';
+import type { Request, Response, NextFunction } from 'express';
+import type { UserProfile } from '../types/ekinerja.ts';
+import { INITIAL_EKINERJA_DB } from '../utils/seedData.ts';
+import { addMonthsToIsoDate, checkAccountSubscriptionStatus } from '../utils/ekinerjaLogic.ts';
+
+const SESSION_SECRET =
+  process.env.AUTH_SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
+
+interface StoredUserRecord {
+  profile: UserProfile;
+  passwordHash: string; // "salt:hexHash" via scrypt, empty if unclaimed
+}
+
+const memoryUsers = new Map<string, StoredUserRecord>();
+
+function ensureInitialSeedUsers() {
+  if (memoryUsers.size > 0) return;
+  for (const u of INITIAL_EKINERJA_DB.users) {
+    memoryUsers.set(u.Username.toLowerCase(), {
+      profile: structuredClone(u),
+      passwordHash: '',
+    });
+  }
+}
+
+export function hashPasswordScrypt(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+export function verifyPasswordScrypt(password: string, storedHash: string): boolean {
+  if (!storedHash || !storedHash.includes(':')) return false;
+  const [salt, hexHash] = storedHash.split(':');
+  if (!salt || !hexHash) return false;
+  const derivedBuf = crypto.scryptSync(password, salt, 64);
+  const storedBuf = Buffer.from(hexHash, 'hex');
+  if (derivedBuf.length !== storedBuf.length) return false;
+  return crypto.timingSafeEqual(derivedBuf, storedBuf);
+}
+
+export function signSessionToken(user: UserProfile): string {
+  const payload = {
+    uid: user.ID_User,
+    username: user.Username,
+    role: user.Role,
+    exp: Date.now() + 24 * 60 * 60 * 1000,
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+export function verifySessionToken(
+  token: string,
+): { uid: string; username: string; role: 'Admin' | 'Pegawai' } | null {
+  if (!token || !token.includes('.')) return null;
+  const [encoded, sig] = token.split('.');
+  if (!encoded || !sig) return null;
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(encoded)
+    .digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expectedBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as {
+      uid: string;
+      username: string;
+      role: 'Admin' | 'Pegawai';
+      exp: number;
+    };
+    if (!parsed.uid || !parsed.exp || Date.now() > parsed.exp) return null;
+    return { uid: parsed.uid, username: parsed.username, role: parsed.role };
+  } catch {
+    return null;
+  }
+}
+
+export function hasConfiguredAdmin(): boolean {
+  ensureInitialSeedUsers();
+  for (const record of memoryUsers.values()) {
+    if (record.profile.Role === 'Admin' && record.passwordHash) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function hydrateAuthUsersFromList(
+  users: UserProfile[],
+  hashesById?: Record<string, string>,
+): void {
+  ensureInitialSeedUsers();
+  for (const u of users) {
+    const key = u.Username.toLowerCase();
+    const existing = memoryUsers.get(key);
+    memoryUsers.set(key, {
+      profile: { ...u },
+      passwordHash: hashesById?.[u.ID_User] || existing?.passwordHash || '',
+    });
+  }
+}
+
+export function listAllUsers(): UserProfile[] {
+  ensureInitialSeedUsers();
+  return Array.from(memoryUsers.values()).map((r) => ({ ...r.profile }));
+}
+
+export function findUserByUsername(username: string): StoredUserRecord | null {
+  ensureInitialSeedUsers();
+  return memoryUsers.get(username.trim().toLowerCase()) || null;
+}
+
+export function findUserById(idUser: string): StoredUserRecord | null {
+  ensureInitialSeedUsers();
+  for (const rec of memoryUsers.values()) {
+    if (rec.profile.ID_User === idUser) return rec;
+  }
+  return null;
+}
+
+export function bootstrapFirstAdmin(
+  username: string,
+  password: string,
+  namaLengkap?: string,
+): { profile: UserProfile; passwordHash: string } {
+  ensureInitialSeedUsers();
+  if (hasConfiguredAdmin()) {
+    throw new Error('Akun Admin sudah diaktifkan sebelumnya.');
+  }
+  const cleanUser = username.trim().toLowerCase() || 'admin';
+  const adminProfile: UserProfile = {
+    ID_User: 'USR-ADMIN-01',
+    Username: cleanUser,
+    Nama_Lengkap: namaLengkap?.trim() || 'Administrator Office',
+    NIP: '198001012010011001',
+    Jabatan: 'Admin Pengelola Layanan',
+    Unit_Kerja: 'Office E-Kinerja Digital',
+    Role: 'Admin',
+    Is_Active: true,
+    Paket_Sewa: 'Administrator',
+    Nama_Penilai: '',
+    NIP_Penilai: '',
+    Jabatan_Penilai: '',
+  };
+  const passwordHash = hashPasswordScrypt(password);
+  memoryUsers.set(cleanUser, { profile: adminProfile, passwordHash });
+  return { profile: adminProfile, passwordHash };
+}
+
+export function createManagedUser(input: {
+  username: string;
+  password: string;
+  namaLengkap: string;
+  nip: string;
+  jabatan: string;
+  unitKerja: string;
+  email?: string;
+  durationMonths?: number;
+  expiresAt?: string;
+  paketSewa?: string;
+}): { profile: UserProfile; passwordHash: string } {
+  ensureInitialSeedUsers();
+  const cleanUsername = input.username.trim().toLowerCase();
+  if (!cleanUsername || cleanUsername.length < 3) {
+    throw new Error('Username minimal 3 karakter.');
+  }
+  if (!input.password || input.password.length < 6) {
+    throw new Error('Kata sandi minimal 6 karakter.');
+  }
+  if (memoryUsers.has(cleanUsername)) {
+    throw new Error('Username sudah terdaftar.');
+  }
+
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const expiresAt =
+    input.expiresAt && /^\d{4}-\d{2}-\d{2}$/.test(input.expiresAt)
+      ? input.expiresAt
+      : addMonthsToIsoDate(todayIso, Math.max(1, Number(input.durationMonths || 1)));
+
+  const profile: UserProfile = {
+    ID_User: `USR-${Date.now().toString().slice(-6)}`,
+    Username: cleanUsername,
+    Nama_Lengkap: input.namaLengkap.trim(),
+    NIP: input.nip.trim() || '-',
+    Jabatan: input.jabatan.trim() || 'Pegawai',
+    Unit_Kerja: input.unitKerja.trim() || 'Instansi Pengguna',
+    Role: 'Pegawai',
+    Email: input.email?.trim() || '',
+    Expires_At: expiresAt,
+    Is_Active: true,
+    Paket_Sewa: input.paketSewa?.trim() || 'Bulanan',
+    Nama_Penilai: '',
+    NIP_Penilai: '',
+    Jabatan_Penilai: '',
+  };
+
+  const passwordHash = hashPasswordScrypt(input.password);
+  memoryUsers.set(cleanUsername, { profile, passwordHash });
+  return { profile, passwordHash };
+}
+
+export function updateManagedUser(
+  idUser: string,
+  patch: {
+    namaLengkap?: string;
+    nip?: string;
+    jabatan?: string;
+    unitKerja?: string;
+    email?: string;
+    expiresAt?: string;
+    extendMonths?: number;
+    isActive?: boolean;
+    paketSewa?: string;
+    newPassword?: string;
+  },
+): { profile: UserProfile; passwordHash?: string } {
+  const existing = findUserById(idUser);
+  if (!existing) {
+    throw new Error('Akun pengguna tidak ditemukan.');
+  }
+
+  const todayIso = new Date().toISOString().slice(0, 10);
+  let nextExpiry = existing.profile.Expires_At || todayIso;
+
+  if (patch.expiresAt && /^\d{4}-\d{2}-\d{2}$/.test(patch.expiresAt)) {
+    nextExpiry = patch.expiresAt;
+  } else if (patch.extendMonths && Number(patch.extendMonths) > 0) {
+    const base = nextExpiry > todayIso ? nextExpiry : todayIso;
+    nextExpiry = addMonthsToIsoDate(base, Number(patch.extendMonths));
+  }
+
+  const updatedProfile: UserProfile = {
+    ...existing.profile,
+    Nama_Lengkap: patch.namaLengkap?.trim() || existing.profile.Nama_Lengkap,
+    NIP: patch.nip?.trim() || existing.profile.NIP,
+    Jabatan: patch.jabatan?.trim() || existing.profile.Jabatan,
+    Unit_Kerja: patch.unitKerja?.trim() || existing.profile.Unit_Kerja,
+    Email: patch.email !== undefined ? patch.email.trim() : existing.profile.Email,
+    Expires_At: existing.profile.Role === 'Admin' ? undefined : nextExpiry,
+    Is_Active: patch.isActive !== undefined ? patch.isActive : existing.profile.Is_Active,
+    Paket_Sewa: patch.paketSewa?.trim() || existing.profile.Paket_Sewa,
+  };
+
+  const nextHash =
+    patch.newPassword && patch.newPassword.length >= 6
+      ? hashPasswordScrypt(patch.newPassword)
+      : existing.passwordHash;
+
+  memoryUsers.set(existing.profile.Username.toLowerCase(), {
+    profile: updatedProfile,
+    passwordHash: nextHash,
+  });
+
+  return {
+    profile: updatedProfile,
+    passwordHash: patch.newPassword && patch.newPassword.length >= 6 ? nextHash : undefined,
+  };
+}
+
+export function deleteManagedUser(idUser: string): boolean {
+  const existing = findUserById(idUser);
+  if (!existing || existing.profile.Role === 'Admin') return false;
+  return memoryUsers.delete(existing.profile.Username.toLowerCase());
+}
+
+export function getUserPasswordHash(idUser: string): string {
+  return findUserById(idUser)?.passwordHash || '';
+}
+
+export interface AuthedRequest extends Request {
+  authUser?: UserProfile;
+}
+
+export function requireAuthSession(req: AuthedRequest, res: Response, next: NextFunction): void {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) {
+    res.status(401).json({ success: false, message: 'Sesi login diperlukan.' });
+    return;
+  }
+  const token = header.slice('Bearer '.length).trim();
+  const decoded = verifySessionToken(token);
+  if (!decoded) {
+    res.status(401).json({ success: false, message: 'Sesi telah berakhir atau tidak valid.' });
+    return;
+  }
+  const rec = findUserById(decoded.uid);
+  if (!rec) {
+    res.status(401).json({ success: false, message: 'Akun tidak ditemukan.' });
+    return;
+  }
+  const sub = checkAccountSubscriptionStatus(rec.profile);
+  if (!sub.allowed) {
+    res.status(403).json({
+      success: false,
+      code: sub.expired ? 'SUBSCRIPTION_EXPIRED' : 'ACCOUNT_DISABLED',
+      expiresAt: rec.profile.Expires_At,
+      message: 'Masa aktif akun berakhir atau dinonaktifkan. Hubungi Office.',
+    });
+    return;
+  }
+  req.authUser = rec.profile;
+  next();
+}
+
+export function requireAdminSession(req: AuthedRequest, res: Response, next: NextFunction): void {
+  requireAuthSession(req, res, () => {
+    if (req.authUser?.Role !== 'Admin') {
+      res.status(403).json({ success: false, message: 'Hanya Admin yang dapat mengakses fitur ini.' });
+      return;
+    }
+    next();
+  });
+}
