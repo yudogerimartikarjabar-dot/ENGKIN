@@ -15,9 +15,21 @@ import {
   Save,
   ShieldCheck,
 } from 'lucide-react';
-import { EkinerjaDatabase, InstansiSettings, UserProfile } from '../types/ekinerja';
-import { getAuthHeaders, importDatabaseBackup } from '../services/ekinerjaStorage';
-import { buildDatabaseSyncSummary, parseBackupJsonSafely } from '../utils/ekinerjaLogic';
+import {
+  EkinerjaDatabase,
+  InstansiSettings,
+  UserProfile,
+} from '../types/ekinerja';
+import {
+  getAuthHeaders,
+  importDatabaseBackup,
+  saveDatabaseLocalOnly,
+} from '../services/ekinerjaStorage';
+import {
+  buildDatabaseSyncSummary,
+  parseBackupJsonSafely,
+  SUPABASE_RLS_FIX_SQL,
+} from '../utils/ekinerjaLogic';
 import defaultSchemaSql from '../../supabase/schema.sql?raw';
 
 interface SupabaseDiagnosticsResponse {
@@ -26,6 +38,8 @@ interface SupabaseDiagnosticsResponse {
   connected: boolean;
   writeAllowed?: boolean;
   rlsBlocked?: boolean;
+  schemaUpToDate?: boolean;
+  missingColumns?: string[];
   maskedHost: string;
   hasServiceRoleKey: boolean;
   hasAnonKey: boolean;
@@ -39,6 +53,7 @@ interface SupabaseConfigViewProps {
   db: EkinerjaDatabase;
   onReplaceDatabase: (nextDb: EkinerjaDatabase) => void;
   onSaveSettings: (settings: InstansiSettings) => void;
+  onSaveSettingsLocalOnly?: (settings: InstansiSettings) => void;
   onNotify: (message: string, isError?: boolean) => void;
 }
 
@@ -47,6 +62,7 @@ export const SupabaseConfigView: React.FC<SupabaseConfigViewProps> = ({
   db,
   onReplaceDatabase,
   onSaveSettings,
+  onSaveSettingsLocalOnly,
   onNotify,
 }) => {
   const [diagnostics, setDiagnostics] = useState<SupabaseDiagnosticsResponse | null>(null);
@@ -55,6 +71,7 @@ export const SupabaseConfigView: React.FC<SupabaseConfigViewProps> = ({
   const [pushing, setPushing] = useState<boolean>(false);
   const [pulling, setPulling] = useState<boolean>(false);
   const [copiedSql, setCopiedSql] = useState<boolean>(false);
+  const [copiedRlsSql, setCopiedRlsSql] = useState<boolean>(false);
 
   const [autoSync, setAutoSync] = useState<boolean>(db.settings.SUPABASE_AUTO_SYNC ?? true);
 
@@ -135,11 +152,17 @@ export const SupabaseConfigView: React.FC<SupabaseConfigViewProps> = ({
           schemaSql: prev?.schemaSql,
         }));
       }
-      onSaveSettings({
+      const syncedAt = data.syncedAt || new Date().toISOString();
+      const nextSettings: InstansiSettings = {
         ...db.settings,
         SUPABASE_AUTO_SYNC: autoSync,
-        SUPABASE_LAST_SYNC_AT: data.syncedAt || new Date().toISOString(),
-      });
+        SUPABASE_LAST_SYNC_AT: syncedAt,
+      };
+      if (onSaveSettingsLocalOnly) {
+        onSaveSettingsLocalOnly(nextSettings);
+      } else {
+        onReplaceDatabase(saveDatabaseLocalOnly({ ...db, settings: nextSettings }));
+      }
       onNotify(data.message || 'Sinkronisasi upload ke Supabase berhasil.');
     } catch {
       onNotify('Gagal terhubung ke server untuk mengirim data ke Supabase.', true);
@@ -174,8 +197,8 @@ export const SupabaseConfigView: React.FC<SupabaseConfigViewProps> = ({
           SUPABASE_LAST_SYNC_AT: data.syncedAt || new Date().toISOString(),
         },
       };
-      const imported = importDatabaseBackup(nextDb);
-      onReplaceDatabase(imported);
+      const savedLocal = saveDatabaseLocalOnly(nextDb);
+      onReplaceDatabase(savedLocal);
       if (data.diagnostics) {
         setDiagnostics((prev) => ({
           ...data.diagnostics!,
@@ -247,6 +270,17 @@ export const SupabaseConfigView: React.FC<SupabaseConfigViewProps> = ({
       window.setTimeout(() => setCopiedSql(false), 2500);
     } catch {
       onNotify('Gagal menyalin otomatis. Silakan salin langsung dari kotak kode SQL.', true);
+    }
+  };
+
+  const handleCopyRlsSql = async () => {
+    try {
+      await navigator.clipboard.writeText(SUPABASE_RLS_FIX_SQL);
+      setCopiedRlsSql(true);
+      onNotify('Skrip SQL pembuka akses RLS berhasil disalin. Jalankan di SQL Editor Supabase lalu klik Uji Koneksi.');
+      window.setTimeout(() => setCopiedRlsSql(false), 3000);
+    } catch {
+      onNotify('Gagal menyalin otomatis. Silakan salin langsung dari kotak kode RLS.', true);
     }
   };
 
@@ -365,19 +399,19 @@ export const SupabaseConfigView: React.FC<SupabaseConfigViewProps> = ({
           </div>
 
           <div
-            className={`rounded-xl border p-3.5 text-xs text-slate-700 space-y-1.5 ${
-              diagnostics?.connected && !diagnostics?.rlsBlocked
+            className={`rounded-xl border p-4 text-xs text-slate-700 space-y-3 ${
+              diagnostics?.connected && !diagnostics?.rlsBlocked && diagnostics?.schemaUpToDate !== false
                 ? 'bg-emerald-50/70 border-emerald-200'
-                : diagnostics?.rlsBlocked
+                : diagnostics?.rlsBlocked || diagnostics?.schemaUpToDate === false
                   ? 'bg-amber-50/80 border-amber-200'
                   : 'bg-blue-50/70 border-blue-200'
             }`}
           >
             <p
               className={`font-bold ${
-                diagnostics?.connected && !diagnostics?.rlsBlocked
+                diagnostics?.connected && !diagnostics?.rlsBlocked && diagnostics?.schemaUpToDate !== false
                   ? 'text-emerald-950'
-                  : diagnostics?.rlsBlocked
+                  : diagnostics?.rlsBlocked || diagnostics?.schemaUpToDate === false
                     ? 'text-amber-950'
                     : 'text-blue-950'
               }`}
@@ -385,12 +419,43 @@ export const SupabaseConfigView: React.FC<SupabaseConfigViewProps> = ({
               {diagnostics?.message || 'Memeriksa konfigurasi server Supabase...'}
             </p>
             {diagnostics?.rlsBlocked ? (
-              <p className="text-slate-700 leading-relaxed">
-                Koneksi ke <code className="font-mono bg-white px-1.5 py-0.5 rounded border border-amber-200">{diagnostics.maskedHost}</code> berhasil dan 8 tabel sudah tersedia, namun RLS memblokir penulisan untuk Publishable Key. Untuk mengaktifkan sinkronisasi tulis otomatis, tambahkan <code className="font-mono bg-white px-1.5 py-0.5 rounded border border-amber-200">SUPABASE_SERVICE_ROLE_KEY</code> pada <strong>Settings &gt; Secrets</strong>, atau sesuaikan kebijakan RLS pada SQL Editor Supabase (lihat catatan di bagian bawah Skrip SQL). Selama RLS terkunci, seluruh perubahan tetap tersimpan aman di penyimpanan lokal browser.
-              </p>
+              <div className="space-y-3" data-testid="rls-unlock-guide">
+                <p className="text-slate-700 leading-relaxed">
+                  Koneksi ke <code className="font-mono bg-white px-1.5 py-0.5 rounded border border-amber-200">{diagnostics.maskedHost}</code> berhasil dan 8 tabel sudah tersedia, namun kebijakan RLS Supabase memblokir penulisan untuk Publishable Key. Jalankan skrip pembuka kebijakan RLS berikut di <strong>SQL Editor Supabase</strong> Anda (atau tambahkan <code className="font-mono bg-white px-1.5 py-0.5 rounded border border-amber-200">SUPABASE_SERVICE_ROLE_KEY</code> pada Secrets), lalu klik <strong>Uji Koneksi &amp; Cek Tabel</strong>:
+                </p>
+                <div className="rounded-xl bg-slate-900 border border-slate-800 p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-amber-300">
+                      Skrip Cepat Pembuka Akses RLS (8 Tabel)
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="btn-copy-rls-sql"
+                      onClick={() => void handleCopyRlsSql()}
+                      className="bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-bold px-2.5 py-1 rounded-lg flex items-center gap-1 cursor-pointer transition"
+                    >
+                      {copiedRlsSql ? (
+                        <Check className="w-3 h-3" aria-hidden="true" />
+                      ) : (
+                        <Copy className="w-3 h-3" aria-hidden="true" />
+                      )}
+                      <span>{copiedRlsSql ? 'Tersalin!' : 'Salin SQL Pembuka RLS'}</span>
+                    </button>
+                  </div>
+                  <pre
+                    data-testid="supabase-rls-sql-snippet"
+                    className="text-[11px] font-mono text-emerald-300 overflow-x-auto max-h-40 overflow-y-auto leading-relaxed whitespace-pre"
+                  >
+                    <code>{SUPABASE_RLS_FIX_SQL}</code>
+                  </pre>
+                </div>
+              </div>
             ) : diagnostics?.connected ? (
               <p className="text-slate-600 leading-relaxed">
-                Koneksi server ke proyek Supabase (<code className="font-mono bg-white px-1.5 py-0.5 rounded border border-emerald-200">{diagnostics.maskedHost}</code>) telah aktif untuk baca dan tulis. Kredensial tetap terlindungi di sisi server. Untuk deployment cloud/berbagi publik, pastikan variabel <code className="font-mono bg-white px-1.5 py-0.5 rounded border border-emerald-200">SUPABASE_URL</code> dan <code className="font-mono bg-white px-1.5 py-0.5 rounded border border-emerald-200">SUPABASE_ANON_KEY</code> juga disalin ke <strong>Settings &gt; Secrets</strong>.
+                Koneksi server ke proyek Supabase (<code className="font-mono bg-white px-1.5 py-0.5 rounded border border-emerald-200">{diagnostics.maskedHost}</code>) telah aktif untuk baca dan tulis.{' '}
+                {diagnostics.schemaUpToDate === false
+                  ? `Catatan: masih ada kolom baru yang belum ditambahkan (${(diagnostics.missingColumns || []).join(', ')}). Salin & jalankan ulang Skrip SQL Lengkap di bawah (aman tanpa menghapus data lama).`
+                  : 'Seluruh 8 tabel serta kolom geotag, Google Drive, tagihan, dan sinkronisasi otomatis telah siap digunakan.'}
               </p>
             ) : (
               <p className="text-slate-600 leading-relaxed">

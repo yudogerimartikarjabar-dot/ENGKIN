@@ -116,37 +116,118 @@ export function loadDatabase(): EkinerjaDatabase {
   }
 }
 
-export function saveDatabase(db: EkinerjaDatabase): void {
+export type SupabaseSyncEvent =
+  | { status: 'synced'; syncedAt: string }
+  | { status: 'rls_blocked'; warning: string }
+  | { status: 'error'; message: string };
+
+type SyncEventListener = (event: SupabaseSyncEvent) => void;
+const syncListeners = new Set<SyncEventListener>();
+
+export function subscribeSupabaseSyncEvents(listener: SyncEventListener): () => void {
+  syncListeners.add(listener);
+  return () => {
+    syncListeners.delete(listener);
+  };
+}
+
+function emitSyncEvent(event: SupabaseSyncEvent): void {
+  syncListeners.forEach((listener) => {
+    try {
+      listener(event);
+    } catch {
+      // ignore listener errors
+    }
+  });
+}
+
+let pendingSyncSnapshot: EkinerjaDatabase | null = null;
+let syncWorkerActive = false;
+
+async function drainSyncQueue(): Promise<void> {
+  if (syncWorkerActive) return;
+  syncWorkerActive = true;
+  try {
+    while (pendingSyncSnapshot) {
+      const snapshot = pendingSyncSnapshot;
+      pendingSyncSnapshot = null;
+      if (!inMemoryAuthToken) continue;
+      try {
+        const res = await fetch('/api/db/state', {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            ...getAuthHeaders(),
+          },
+          body: JSON.stringify({ db: snapshot }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          configured?: boolean;
+          saved?: boolean;
+          rlsBlocked?: boolean;
+          syncedAt?: string;
+          warning?: string;
+          error?: string;
+        };
+        if (data.rlsBlocked) {
+          emitSyncEvent({
+            status: 'rls_blocked',
+            warning:
+              data.warning ||
+              'Penyimpanan ke Supabase terblokir RLS. Jalankan skrip SQL pembuka RLS di menu Database Supabase.',
+          });
+        } else if (!res.ok) {
+          emitSyncEvent({
+            status: 'error',
+            message: data.error || 'Gagal menyinkronkan data ke Supabase.',
+          });
+        } else if (data.configured && data.saved) {
+          const syncedAt = data.syncedAt || new Date().toISOString();
+          try {
+            const current = loadDatabase();
+            const updated: EkinerjaDatabase = {
+              ...current,
+              settings: {
+                ...current.settings,
+                SUPABASE_LAST_SYNC_AT: syncedAt,
+              },
+            };
+            localStorage.setItem(DB_STORAGE_KEY, JSON.stringify(updated));
+          } catch {
+            // ignore storage write edge cases
+          }
+          emitSyncEvent({ status: 'synced', syncedAt });
+        }
+      } catch {
+        // Graceful local persistence fallback when server/Supabase is offline or unconfigured
+      }
+    }
+  } finally {
+    syncWorkerActive = false;
+  }
+}
+
+export function saveDatabaseLocalOnly(db: EkinerjaDatabase): EkinerjaDatabase {
   const normalized = normalizeDatabase(db);
   localStorage.setItem(DB_STORAGE_KEY, JSON.stringify(normalized));
+  return normalized;
+}
+
+export function saveDatabase(db: EkinerjaDatabase): void {
+  const normalized = saveDatabaseLocalOnly(db);
   if (normalized.settings.SUPABASE_AUTO_SYNC !== false) {
-    void syncDatabaseToServer(normalized);
+    pendingSyncSnapshot = normalized;
+    void drainSyncQueue();
   }
 }
 
 export function importDatabaseBackup(rawDb: Partial<EkinerjaDatabase>): EkinerjaDatabase {
-  const normalized = normalizeDatabase(rawDb);
-  localStorage.setItem(DB_STORAGE_KEY, JSON.stringify(normalized));
+  const normalized = saveDatabaseLocalOnly(rawDb as EkinerjaDatabase);
   if (normalized.settings.SUPABASE_AUTO_SYNC !== false) {
-    void syncDatabaseToServer(normalized);
+    pendingSyncSnapshot = normalized;
+    void drainSyncQueue();
   }
   return normalized;
-}
-
-async function syncDatabaseToServer(db: EkinerjaDatabase): Promise<void> {
-  if (!inMemoryAuthToken) return;
-  try {
-    await fetch('/api/db/state', {
-      method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        ...getAuthHeaders(),
-      },
-      body: JSON.stringify({ db }),
-    });
-  } catch {
-    // Graceful local persistence fallback when server/Supabase is offline or unconfigured
-  }
 }
 
 export async function loadRemoteDatabaseIfConfigured(): Promise<EkinerjaDatabase | null> {
@@ -158,11 +239,17 @@ export async function loadRemoteDatabaseIfConfigured(): Promise<EkinerjaDatabase
       },
     });
     if (!res.ok) return null;
-    const data = (await res.json()) as { configured?: boolean; db?: EkinerjaDatabase | null };
+    const data = (await res.json()) as {
+      configured?: boolean;
+      db?: EkinerjaDatabase | null;
+      rlsBlocked?: boolean;
+      warning?: string;
+    };
+    if (data.rlsBlocked && data.warning) {
+      emitSyncEvent({ status: 'rls_blocked', warning: data.warning });
+    }
     if (data.configured && data.db) {
-      const normalized = normalizeDatabase(data.db);
-      localStorage.setItem(DB_STORAGE_KEY, JSON.stringify(normalized));
-      return normalized;
+      return saveDatabaseLocalOnly(data.db);
     }
     return null;
   } catch {
@@ -322,7 +409,7 @@ export function addFinalizedReport(record: FinalizedReportRecord): EkinerjaDatab
   return db;
 }
 
-export function updateUserProfile(payload: UserProfile): EkinerjaDatabase {
+export function updateUserProfile(payload: UserProfile, localOnly = false): EkinerjaDatabase {
   const db = loadDatabase();
   const idx = db.users.findIndex((u) => u.ID_User === payload.ID_User);
   if (idx >= 0) {
@@ -330,34 +417,52 @@ export function updateUserProfile(payload: UserProfile): EkinerjaDatabase {
   } else {
     db.users = [...db.users, payload];
   }
+  if (localOnly) {
+    return saveDatabaseLocalOnly(db);
+  }
   saveDatabase(db);
   return db;
 }
 
-export function syncUsersList(users: UserProfile[]): EkinerjaDatabase {
+export function syncUsersList(users: UserProfile[], localOnly = true): EkinerjaDatabase {
   const db = loadDatabase();
   db.users = users;
+  if (localOnly) {
+    return saveDatabaseLocalOnly(db);
+  }
   saveDatabase(db);
   return db;
 }
 
-export function updateInstansiSettings(settings: InstansiSettings): EkinerjaDatabase {
+export function updateInstansiSettings(
+  settings: InstansiSettings,
+  localOnly = false,
+): EkinerjaDatabase {
   const db = loadDatabase();
   db.settings = normalizeSettings({ ...db.settings, ...settings });
+  if (localOnly) {
+    return saveDatabaseLocalOnly(db);
+  }
   saveDatabase(db);
   return db;
 }
 
-export function syncOrdersList(orders: OrderInvoice[]): EkinerjaDatabase {
+export function syncOrdersList(orders: OrderInvoice[], localOnly = true): EkinerjaDatabase {
   const db = loadDatabase();
   db.orders = orders;
+  if (localOnly) {
+    return saveDatabaseLocalOnly(db);
+  }
   saveDatabase(db);
   return db;
 }
 
-export function syncMessagesList(messages: AdminMessage[]): EkinerjaDatabase {
+export function syncMessagesList(messages: AdminMessage[], localOnly = true): EkinerjaDatabase {
   const db = loadDatabase();
   db.messages = messages;
+  if (localOnly) {
+    return saveDatabaseLocalOnly(db);
+  }
   saveDatabase(db);
   return db;
 }

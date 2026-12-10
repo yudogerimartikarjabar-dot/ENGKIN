@@ -1368,3 +1368,33 @@ export function classifySupabaseSchemaColumnError(
     cleanMsg.includes('schema cache')
   );
 }
+
+export const SUPABASE_RLS_FIX_SQL = `-- Buka izin baca & tulis RLS untuk 8 tabel E-Kinerja Digital
+GRANT USAGE ON SCHEMA public TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO anon, authenticated;
+
+DO $$
+DECLARE
+  tbl text;
+  pol text;
+BEGIN
+  FOR tbl, pol IN VALUES
+    ('ekinerja_users', 'ekinerja_app_access_users'),
+    ('ekinerja_rhk', 'ekinerja_app_access_rhk'),
+    ('ekinerja_realisasi', 'ekinerja_app_access_realisasi'),
+    ('ekinerja_attachments', 'ekinerja_app_access_attachments'),
+    ('ekinerja_finalized_reports', 'ekinerja_app_access_finalized'),
+    ('ekinerja_orders', 'ekinerja_app_access_orders'),
+    ('ekinerja_messages', 'ekinerja_app_access_messages'),
+    ('ekinerja_settings', 'ekinerja_app_access_settings')
+  LOOP
+    EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY;', tbl);
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I;', pol, tbl);
+    EXECUTE format(
+      'CREATE POLICY %I ON public.%I FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);',
+      pol,
+      tbl
+    );
+  END LOOP;
+END $$;`;
+

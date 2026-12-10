@@ -357,12 +357,20 @@ async function startServer() {
         res.status(400).json({ configured: true, error: 'Format data tidak valid.' });
         return;
       }
+      const syncedAt = new Date().toISOString();
+      const dbWithSyncTime: EkinerjaDatabase = {
+        ...body.db,
+        settings: {
+          ...body.db.settings,
+          SUPABASE_LAST_SYNC_AT: syncedAt,
+        },
+      };
       if (req.authUser?.Role === 'Admin') {
-        await syncFullDatabaseToSupabase(body.db);
+        await syncFullDatabaseToSupabase(dbWithSyncTime);
       } else {
-        await syncScopedUserDataToSupabase(req.authUser!.ID_User, body.db);
+        await syncScopedUserDataToSupabase(req.authUser!.ID_User, dbWithSyncTime);
       }
-      res.json({ configured: true, saved: true });
+      res.json({ configured: true, saved: true, syncedAt });
     } catch (error) {
       if (isSupabaseRlsError(error)) {
         console.warn('Supabase PUT /api/db/state fallback (RLS policy): saved locally only.');
@@ -396,6 +404,8 @@ async function startServer() {
         connected: false,
         writeAllowed: false,
         rlsBlocked: false,
+        schemaUpToDate: false,
+        missingColumns: [],
         maskedHost: '',
         hasServiceRoleKey: false,
         hasAnonKey: false,
@@ -427,15 +437,23 @@ async function startServer() {
         res.status(400).json({ success: false, message: 'Format data sinkronisasi tidak valid.' });
         return;
       }
+      const syncedAt = new Date().toISOString();
+      const dbWithSyncTime: EkinerjaDatabase = {
+        ...body.db,
+        settings: {
+          ...body.db.settings,
+          SUPABASE_LAST_SYNC_AT: syncedAt,
+        },
+      };
       if (req.authUser?.Role === 'Admin') {
-        await syncFullDatabaseToSupabase(body.db);
+        await syncFullDatabaseToSupabase(dbWithSyncTime);
       } else {
-        await syncScopedUserDataToSupabase(req.authUser!.ID_User, body.db);
+        await syncScopedUserDataToSupabase(req.authUser!.ID_User, dbWithSyncTime);
       }
       const diagnostics = await getSupabaseConnectionDiagnostics();
       res.json({
         success: true,
-        syncedAt: new Date().toISOString(),
+        syncedAt,
         diagnostics,
         message:
           req.authUser?.Role === 'Admin'
@@ -444,7 +462,7 @@ async function startServer() {
       });
     } catch (error) {
       const msg = isSupabaseRlsError(error)
-        ? 'Penulisan ke Supabase ditolak oleh kebijakan Row Level Security (RLS) karena server menggunakan Publishable/Anon Key. Tambahkan SUPABASE_SERVICE_ROLE_KEY di Settings > Secrets atau sesuaikan kebijakan RLS di SQL Editor.'
+        ? 'Penulisan ke Supabase ditolak oleh kebijakan Row Level Security (RLS) karena server menggunakan Publishable/Anon Key. Salin & jalankan Skrip SQL Pembuka Akses RLS di SQL Editor Supabase.'
         : error instanceof Error
           ? error.message
           : 'Gagal mendorong data ke Supabase.';

@@ -195,7 +195,50 @@ CREATE INDEX IF NOT EXISTS idx_ekinerja_finalized_user ON public.ekinerja_finali
 CREATE INDEX IF NOT EXISTS idx_ekinerja_orders_user ON public.ekinerja_orders(id_user);
 CREATE INDEX IF NOT EXISTS idx_ekinerja_messages_user ON public.ekinerja_messages(id_user);
 
--- Catatan Akses Server (Opsional):
--- Direkomendasikan menggunakan SUPABASE_SERVICE_ROLE_KEY pada environment server (Settings > Secrets).
--- Jika menggunakan Publishable/Anon Key dan RLS aktif pada tabel, pastikan kebijakan akses server-side
--- tersedia atau nonaktifkan RLS pada tabel di atas bila seluruh akses hanya melalui backend Express.
+-- ============================================================================
+-- 3. IZIN AKSES & KEBIJAKAN RLS (Wajib dijalankan agar Publishable/Anon Key bisa baca & tulis)
+-- ============================================================================
+GRANT USAGE ON SCHEMA public TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO anon, authenticated;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO anon, authenticated;
+
+ALTER TABLE public.ekinerja_users ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "ekinerja_app_access_users" ON public.ekinerja_users;
+CREATE POLICY "ekinerja_app_access_users" ON public.ekinerja_users
+  FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
+
+ALTER TABLE public.ekinerja_rhk ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "ekinerja_app_access_rhk" ON public.ekinerja_rhk;
+CREATE POLICY "ekinerja_app_access_rhk" ON public.ekinerja_rhk
+  FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
+
+ALTER TABLE public.ekinerja_realisasi ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "ekinerja_app_access_realisasi" ON public.ekinerja_realisasi;
+CREATE POLICY "ekinerja_app_access_realisasi" ON public.ekinerja_realisasi
+  FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
+
+ALTER TABLE public.ekinerja_attachments ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "ekinerja_app_access_attachments" ON public.ekinerja_attachments;
+CREATE POLICY "ekinerja_app_access_attachments" ON public.ekinerja_attachments
+  FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
+
+ALTER TABLE public.ekinerja_finalized_reports ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "ekinerja_app_access_finalized" ON public.ekinerja_finalized_reports;
+CREATE POLICY "ekinerja_app_access_finalized" ON public.ekinerja_finalized_reports
+  FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
+
+ALTER TABLE public.ekinerja_orders ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "ekinerja_app_access_orders" ON public.ekinerja_orders;
+CREATE POLICY "ekinerja_app_access_orders" ON public.ekinerja_orders
+  FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
+
+ALTER TABLE public.ekinerja_messages ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "ekinerja_app_access_messages" ON public.ekinerja_messages;
+CREATE POLICY "ekinerja_app_access_messages" ON public.ekinerja_messages
+  FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
+
+ALTER TABLE public.ekinerja_settings ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "ekinerja_app_access_settings" ON public.ekinerja_settings;
+CREATE POLICY "ekinerja_app_access_settings" ON public.ekinerja_settings
+  FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
+

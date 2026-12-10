@@ -22,8 +22,17 @@ import {
   maskSupabaseHost,
   SUPABASE_SCHEMA_TABLES,
 } from '../utils/ekinerjaLogic.ts';
-import { getUserPasswordHash, hydrateAuthUsersFromList } from './authServer.ts';
-import { hydrateBillingFromSupabase, setServerMonthlyPriceIdr } from './billingServer.ts';
+import {
+  findUserById,
+  getUserPasswordHash,
+  hydrateAuthUsersFromList,
+  listAllUsers,
+} from './authServer.ts';
+import {
+  getServerMonthlyPriceIdr,
+  hydrateBillingFromSupabase,
+  setServerMonthlyPriceIdr,
+} from './billingServer.ts';
 
 function getSupabaseConfig(): { url: string; key: string } | null {
   const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
@@ -55,6 +64,14 @@ export function getSupabaseClient(): SupabaseClient | null {
     cachedConfigKey = sig;
   }
   return cachedClient;
+}
+
+let supabaseWriteQueue: Promise<unknown> = Promise.resolve();
+
+function enqueueSupabaseWrite<T>(task: () => Promise<T>): Promise<T> {
+  const next = supabaseWriteQueue.then(task, task);
+  supabaseWriteQueue = next.catch(() => {});
+  return next;
 }
 
 interface DbUserRow {
@@ -284,22 +301,32 @@ async function upsertFinalizedReportsSafe(
 
 export async function seedSupabaseDatabase(client: SupabaseClient): Promise<EkinerjaDatabase> {
   const seed = structuredClone(INITIAL_EKINERJA_DB);
-  const user = seed.users[0];
+  const memUsers = listAllUsers();
+  const mergedUsersMap = new Map<string, UserProfile>();
+  for (const u of seed.users) mergedUsersMap.set(u.ID_User, u);
+  for (const u of memUsers) mergedUsersMap.set(u.ID_User, u);
+  const seedUsers = Array.from(mergedUsersMap.values());
 
-  const { error: uErr } = await client.from('ekinerja_users').upsert({
-    id_user: user.ID_User,
-    username: user.Username,
-    password_hash: '',
-    nama_lengkap: user.Nama_Lengkap,
-    nip: user.NIP,
-    jabatan: user.Jabatan,
-    unit_kerja: user.Unit_Kerja,
-    role: user.Role,
-    email: user.Email || '',
-    expires_at: user.Expires_At || '2027-01-10',
-    is_active: user.Is_Active ?? true,
-    paket_sewa: user.Paket_Sewa || 'Bulanan',
-  });
+  const { error: uErr } = await client.from('ekinerja_users').upsert(
+    seedUsers.map((user) => {
+      const hash = getUserPasswordHash(user.ID_User);
+      return {
+        id_user: user.ID_User,
+        username: user.Username,
+        ...(hash ? { password_hash: hash } : { password_hash: '' }),
+        nama_lengkap: user.Nama_Lengkap,
+        nip: user.NIP,
+        jabatan: user.Jabatan,
+        unit_kerja: user.Unit_Kerja,
+        role: user.Role,
+        email: user.Email || '',
+        expires_at: user.Expires_At || '2027-01-10',
+        is_active: user.Is_Active ?? true,
+        paket_sewa: user.Paket_Sewa || 'Bulanan',
+        updated_at: new Date().toISOString(),
+      };
+    }),
+  );
   if (uErr) throw new Error('Gagal menyimpan data pengguna awal ke Supabase.', { cause: uErr });
 
   if (seed.rhk.length) {
@@ -345,7 +372,7 @@ export async function seedSupabaseDatabase(client: SupabaseClient): Promise<Ekin
   if (sErr) throw new Error('Gagal menyimpan pengaturan awal ke Supabase.', { cause: sErr });
 
   if (seed.orders?.length) {
-    await client.from('ekinerja_orders').upsert(
+    const { error: oErr } = await client.from('ekinerja_orders').upsert(
       seed.orders.map((o) => ({
         id_order: o.ID_Order,
         nomor_invoice: o.Nomor_Invoice,
@@ -365,7 +392,16 @@ export async function seedSupabaseDatabase(client: SupabaseClient): Promise<Ekin
         tanggal_bayar: o.Tanggal_Bayar || '',
       })),
     );
+    if (oErr) throw new Error('Gagal menyimpan tagihan awal ke Supabase.', { cause: oErr });
   }
+
+  seed.users = seedUsers;
+  hydrateAuthUsersFromList(seedUsers);
+  hydrateBillingFromSupabase({
+    orders: seed.orders,
+    messages: seed.messages,
+    monthlyPriceIdr: seed.settings.MONTHLY_PRICE_IDR,
+  });
 
   return seed;
 }
@@ -378,7 +414,11 @@ export async function fetchSupabaseDatabase(): Promise<EkinerjaDatabase | null> 
     await Promise.all([
       client.from('ekinerja_users').select('*'),
       client.from('ekinerja_rhk').select('*').order('id_rhk', { ascending: true }),
-      client.from('ekinerja_realisasi').select('*').order('tanggal', { ascending: true }),
+      client
+        .from('ekinerja_realisasi')
+        .select('*')
+        .order('tanggal', { ascending: true })
+        .order('urutan', { ascending: true }),
       client.from('ekinerja_attachments').select('*').order('created_at', { ascending: true }),
       client.from('ekinerja_finalized_reports').select('*').order('created_at', { ascending: false }),
       client.from('ekinerja_orders').select('*').order('created_at', { ascending: false }),
@@ -386,10 +426,17 @@ export async function fetchSupabaseDatabase(): Promise<EkinerjaDatabase | null> 
       client.from('ekinerja_settings').select('*').eq('id', 'default').maybeSingle(),
     ]);
 
-  if (usersRes.error || rhkRes.error || realisasiRes.error || settingsRes.error) {
-    throw new Error('Gagal membaca data dari Supabase.', {
-      cause: usersRes.error || rhkRes.error || realisasiRes.error || settingsRes.error,
-    });
+  const firstErr =
+    usersRes.error ||
+    rhkRes.error ||
+    realisasiRes.error ||
+    attachRes.error ||
+    finalRes.error ||
+    ordersRes.error ||
+    msgRes.error ||
+    settingsRes.error;
+  if (firstErr) {
+    throw new Error('Gagal membaca data dari Supabase.', { cause: firstErr });
   }
 
   const userRows = (usersRes.data || []) as DbUserRow[];
@@ -579,184 +626,214 @@ export async function fetchSupabaseDatabase(): Promise<EkinerjaDatabase | null> 
 }
 
 export async function syncFullDatabaseToSupabase(db: EkinerjaDatabase): Promise<void> {
-  const client = getSupabaseClient();
-  if (!client) return;
+  return enqueueSupabaseWrite(async () => {
+    const client = getSupabaseClient();
+    if (!client) return;
 
-  for (const user of db.users) {
-    const hash = getUserPasswordHash(user.ID_User);
-    const { error } = await client.from('ekinerja_users').upsert({
-      id_user: user.ID_User,
-      username: user.Username,
-      ...(hash ? { password_hash: hash } : {}),
-      nama_lengkap: user.Nama_Lengkap,
-      nip: user.NIP,
-      jabatan: user.Jabatan,
-      unit_kerja: user.Unit_Kerja,
-      role: user.Role,
-      email: user.Email || '',
-      expires_at: user.Expires_At || '2027-01-10',
-      is_active: user.Is_Active ?? true,
-      paket_sewa: user.Paket_Sewa || 'Bulanan',
-      updated_at: new Date().toISOString(),
-    });
-    if (error) throw new Error('Gagal menyimpan pengguna ke Supabase.', { cause: error });
-  }
+    const usersById = new Map<string, UserProfile>();
+    for (const u of listAllUsers()) usersById.set(u.ID_User, u);
+    for (const u of db.users) usersById.set(u.ID_User, u);
+    const mergedUsers = Array.from(usersById.values());
 
-  const s = db.settings;
-  setServerMonthlyPriceIdr(s.MONTHLY_PRICE_IDR);
-  const sErr = await upsertSettingsRowSafe(client, s);
-  if (sErr) throw new Error('Gagal menyimpan pengaturan ke Supabase.', { cause: sErr });
-
-  if (db.rhk.length) {
-    const { error: rUpErr } = await client.from('ekinerja_rhk').upsert(
-      db.rhk.map((r) => ({
-        id_rhk: r.ID_RHK,
-        id_user: r.ID_User,
-        periode_tahun: r.Periode_Tahun,
-        jenis_rhk: r.Jenis_RHK,
-        rencana_hasil_kerja: r.Rencana_Hasil_Kerja,
-        rencana_aksi: r.Rencana_Aksi,
-        target_kuantitas: r.Target_Kuantitas,
-        satuan: r.Satuan,
-        analisis_excel_json: r.Analisis_Excel_JSON || '',
-      })),
-    );
-    if (rUpErr) throw new Error('Gagal menyinkronkan RHK ke Supabase.', { cause: rUpErr });
-  }
-
-  const existingRhkRes = await client.from('ekinerja_rhk').select('id_rhk');
-  if (!existingRhkRes.error && existingRhkRes.data) {
-    const validIds = new Set(db.rhk.map((r) => r.ID_RHK));
-    const toDelete = existingRhkRes.data
-      .map((row: { id_rhk: string }) => row.id_rhk)
-      .filter((id) => !validIds.has(id));
-    if (toDelete.length) {
-      await client.from('ekinerja_rhk').delete().in('id_rhk', toDelete);
+    if (mergedUsers.length) {
+      const { error } = await client.from('ekinerja_users').upsert(
+        mergedUsers.map((user) => {
+          const hash = getUserPasswordHash(user.ID_User);
+          return {
+            id_user: user.ID_User,
+            username: user.Username,
+            ...(hash ? { password_hash: hash } : {}),
+            nama_lengkap: user.Nama_Lengkap,
+            nip: user.NIP,
+            jabatan: user.Jabatan,
+            unit_kerja: user.Unit_Kerja,
+            role: user.Role,
+            email: user.Email || '',
+            expires_at: user.Expires_At || '2027-01-10',
+            is_active: user.Is_Active ?? true,
+            paket_sewa: user.Paket_Sewa || 'Bulanan',
+            updated_at: new Date().toISOString(),
+          };
+        }),
+      );
+      if (error) throw new Error('Gagal menyimpan pengguna ke Supabase.', { cause: error });
     }
-  }
 
-  if (db.realisasi.length) {
-    const { error: lUpErr } = await client.from('ekinerja_realisasi').upsert(
-      db.realisasi.map((l) => ({
-        id_laporan: l.ID_Laporan,
-        id_user: l.ID_User,
-        id_rhk: l.ID_RHK,
-        tanggal: l.Tanggal,
-        judul_kegiatan: l.Judul_Kegiatan,
-        deskripsi_ai: l.Deskripsi_AI,
-        kuantitas_realisasi: l.Kuantitas_Realisasi,
-        link_bukti: l.Link_Bukti || '',
-        foto_base64_atau_url: l.Foto_Base64_Atau_URL || '',
-        status_verifikasi: l.Status_Verifikasi,
-        jam_kegiatan: l.Jam_Kegiatan || '',
-        shift_kerja: l.Shift_Kerja,
-        urutan: l.Urutan ?? 1,
-      })),
-    );
-    if (lUpErr) throw new Error('Gagal menyinkronkan realisasi ke Supabase.', { cause: lUpErr });
-  }
+    const s = db.settings;
+    setServerMonthlyPriceIdr(s.MONTHLY_PRICE_IDR);
+    const sErr = await upsertSettingsRowSafe(client, s);
+    if (sErr) throw new Error('Gagal menyimpan pengaturan ke Supabase.', { cause: sErr });
 
-  const existingLapRes = await client.from('ekinerja_realisasi').select('id_laporan');
-  if (!existingLapRes.error && existingLapRes.data) {
-    const validLapIds = new Set(db.realisasi.map((l) => l.ID_Laporan));
-    const toDeleteLap = existingLapRes.data
-      .map((row: { id_laporan: string }) => row.id_laporan)
-      .filter((id) => !validLapIds.has(id));
-    if (toDeleteLap.length) {
-      await client.from('ekinerja_realisasi').delete().in('id_laporan', toDeleteLap);
+    if (db.rhk.length) {
+      const { error: rUpErr } = await client.from('ekinerja_rhk').upsert(
+        db.rhk.map((r) => ({
+          id_rhk: r.ID_RHK,
+          id_user: r.ID_User,
+          periode_tahun: r.Periode_Tahun,
+          jenis_rhk: r.Jenis_RHK,
+          rencana_hasil_kerja: r.Rencana_Hasil_Kerja,
+          rencana_aksi: r.Rencana_Aksi,
+          target_kuantitas: r.Target_Kuantitas,
+          satuan: r.Satuan,
+          analisis_excel_json: r.Analisis_Excel_JSON || '',
+        })),
+      );
+      if (rUpErr) throw new Error('Gagal menyinkronkan RHK ke Supabase.', { cause: rUpErr });
     }
-  }
 
-  if (db.attachments?.length) {
-    const { error: aUpErr } = await client.from('ekinerja_attachments').upsert(
-      db.attachments.map((a) => ({
-        id_lampiran: a.ID_Lampiran,
-        id_user: a.ID_User,
-        id_rhk: a.ID_RHK || '',
-        tanggal: a.Tanggal,
-        file_name: a.File_Name,
-        file_type: a.File_Type,
-        mime_type: a.Mime_Type || '',
-        ringkasan_akademis: a.Ringkasan_Akademis,
-        temuan_utama: a.Temuan_Utama,
-        rekomendasi: a.Rekomendasi,
-        preview_data_url: a.Preview_Data_URL || '',
-        excel_data: a.Excel_Data || null,
-      })),
-    );
-    if (aUpErr) throw new Error('Gagal menyinkronkan lampiran ke Supabase.', { cause: aUpErr });
-  }
-
-  const existingAttRes = await client.from('ekinerja_attachments').select('id_lampiran');
-  if (!existingAttRes.error && existingAttRes.data) {
-    const validAttIds = new Set((db.attachments || []).map((a) => a.ID_Lampiran));
-    const toDeleteAtt = existingAttRes.data
-      .map((row: { id_lampiran: string }) => row.id_lampiran)
-      .filter((id) => !validAttIds.has(id));
-    if (toDeleteAtt.length) {
-      await client.from('ekinerja_attachments').delete().in('id_lampiran', toDeleteAtt);
+    const existingRhkRes = await client.from('ekinerja_rhk').select('id_rhk');
+    if (!existingRhkRes.error && existingRhkRes.data) {
+      const validIds = new Set(db.rhk.map((r) => r.ID_RHK));
+      const toDelete = existingRhkRes.data
+        .map((row: { id_rhk: string }) => row.id_rhk)
+        .filter((id) => !validIds.has(id));
+      if (toDelete.length) {
+        const { error: delRhkErr } = await client.from('ekinerja_rhk').delete().in('id_rhk', toDelete);
+        if (delRhkErr) throw new Error('Gagal menghapus RHK lama di Supabase.', { cause: delRhkErr });
+      }
     }
-  }
 
-  if (db.finalizedReports?.length) {
-    const fUpErr = await upsertFinalizedReportsSafe(client, db.finalizedReports);
-    if (fUpErr) throw new Error('Gagal menyinkronkan arsip final ke Supabase.', { cause: fUpErr });
-  }
-
-  const existingFinRes = await client.from('ekinerja_finalized_reports').select('id_final');
-  if (!existingFinRes.error && existingFinRes.data) {
-    const validFinIds = new Set((db.finalizedReports || []).map((f) => f.ID_Final));
-    const toDeleteFin = existingFinRes.data
-      .map((row: { id_final: string }) => row.id_final)
-      .filter((id) => !validFinIds.has(id));
-    if (toDeleteFin.length) {
-      await client.from('ekinerja_finalized_reports').delete().in('id_final', toDeleteFin);
+    if (db.realisasi.length) {
+      const { error: lUpErr } = await client.from('ekinerja_realisasi').upsert(
+        db.realisasi.map((l) => ({
+          id_laporan: l.ID_Laporan,
+          id_user: l.ID_User,
+          id_rhk: l.ID_RHK,
+          tanggal: l.Tanggal,
+          judul_kegiatan: l.Judul_Kegiatan,
+          deskripsi_ai: l.Deskripsi_AI,
+          kuantitas_realisasi: l.Kuantitas_Realisasi,
+          link_bukti: l.Link_Bukti || '',
+          foto_base64_atau_url: l.Foto_Base64_Atau_URL || '',
+          status_verifikasi: l.Status_Verifikasi,
+          jam_kegiatan: l.Jam_Kegiatan || '',
+          shift_kerja: l.Shift_Kerja,
+          urutan: l.Urutan ?? 1,
+        })),
+      );
+      if (lUpErr) throw new Error('Gagal menyinkronkan realisasi ke Supabase.', { cause: lUpErr });
     }
-  }
 
-  if (db.orders?.length) {
-    const { error: oUpErr } = await client.from('ekinerja_orders').upsert(
-      db.orders.map((o) => ({
-        id_order: o.ID_Order,
-        nomor_invoice: o.Nomor_Invoice,
-        id_user: o.ID_User,
-        username: o.Username,
-        nama_pemesan: o.Nama_Pemesan,
-        unit_kerja: o.Unit_Kerja,
-        paket_sewa: o.Paket_Sewa,
-        durasi_bulan: o.Durasi_Bulan,
-        harga_satuan: o.Harga_Satuan,
-        total_tagihan: o.Total_Tagihan,
-        status_pembayaran: o.Status_Pembayaran,
-        tanggal_order: o.Tanggal_Order,
-        jatuh_tempo: o.Jatuh_Tempo,
-        metode_bayar: o.Metode_Bayar || '',
-        bukti_catatan: o.Bukti_Catatan || '',
-        tanggal_bayar: o.Tanggal_Bayar || '',
-      })),
-    );
-    if (oUpErr) throw new Error('Gagal menyinkronkan pesanan/invoice ke Supabase.', { cause: oUpErr });
-  }
+    const existingLapRes = await client.from('ekinerja_realisasi').select('id_laporan');
+    if (!existingLapRes.error && existingLapRes.data) {
+      const validLapIds = new Set(db.realisasi.map((l) => l.ID_Laporan));
+      const toDeleteLap = existingLapRes.data
+        .map((row: { id_laporan: string }) => row.id_laporan)
+        .filter((id) => !validLapIds.has(id));
+      if (toDeleteLap.length) {
+        const { error: delLapErr } = await client
+          .from('ekinerja_realisasi')
+          .delete()
+          .in('id_laporan', toDeleteLap);
+        if (delLapErr) {
+          throw new Error('Gagal menghapus realisasi lama di Supabase.', { cause: delLapErr });
+        }
+      }
+    }
 
-  if (db.messages?.length) {
-    const { error: mUpErr } = await client.from('ekinerja_messages').upsert(
-      db.messages.map((m) => ({
-        id_pesan: m.ID_Pesan,
-        id_user: m.ID_User,
-        username: m.Username,
-        nama_pengirim: m.Nama_Pengirim,
-        kategori: m.Kategori,
-        subjek: m.Subjek,
-        isi_pesan: m.Isi_Pesan,
-        id_order_terkait: m.ID_Order_Terkait || '',
-        balasan_admin: m.Balasan_Admin || '',
-        dibalas_oleh: m.Dibalas_Oleh || '',
-        dibalas_pada: m.Dibalas_Pada || '',
-        status_pesan: m.Status_Pesan,
-      })),
-    );
-    if (mUpErr) throw new Error('Gagal menyinkronkan pesan ke Supabase.', { cause: mUpErr });
-  }
+    if (db.attachments?.length) {
+      const { error: aUpErr } = await client.from('ekinerja_attachments').upsert(
+        db.attachments.map((a) => ({
+          id_lampiran: a.ID_Lampiran,
+          id_user: a.ID_User,
+          id_rhk: a.ID_RHK || '',
+          tanggal: a.Tanggal,
+          file_name: a.File_Name,
+          file_type: a.File_Type,
+          mime_type: a.Mime_Type || '',
+          ringkasan_akademis: a.Ringkasan_Akademis,
+          temuan_utama: a.Temuan_Utama,
+          rekomendasi: a.Rekomendasi,
+          preview_data_url: a.Preview_Data_URL || '',
+          excel_data: a.Excel_Data || null,
+        })),
+      );
+      if (aUpErr) throw new Error('Gagal menyinkronkan lampiran ke Supabase.', { cause: aUpErr });
+    }
+
+    const existingAttRes = await client.from('ekinerja_attachments').select('id_lampiran');
+    if (!existingAttRes.error && existingAttRes.data) {
+      const validAttIds = new Set((db.attachments || []).map((a) => a.ID_Lampiran));
+      const toDeleteAtt = existingAttRes.data
+        .map((row: { id_lampiran: string }) => row.id_lampiran)
+        .filter((id) => !validAttIds.has(id));
+      if (toDeleteAtt.length) {
+        const { error: delAttErr } = await client
+          .from('ekinerja_attachments')
+          .delete()
+          .in('id_lampiran', toDeleteAtt);
+        if (delAttErr) {
+          throw new Error('Gagal menghapus lampiran lama di Supabase.', { cause: delAttErr });
+        }
+      }
+    }
+
+    if (db.finalizedReports?.length) {
+      const fUpErr = await upsertFinalizedReportsSafe(client, db.finalizedReports);
+      if (fUpErr) throw new Error('Gagal menyinkronkan arsip final ke Supabase.', { cause: fUpErr });
+    }
+
+    const existingFinRes = await client.from('ekinerja_finalized_reports').select('id_final');
+    if (!existingFinRes.error && existingFinRes.data) {
+      const validFinIds = new Set((db.finalizedReports || []).map((f) => f.ID_Final));
+      const toDeleteFin = existingFinRes.data
+        .map((row: { id_final: string }) => row.id_final)
+        .filter((id) => !validFinIds.has(id));
+      if (toDeleteFin.length) {
+        const { error: delFinErr } = await client
+          .from('ekinerja_finalized_reports')
+          .delete()
+          .in('id_final', toDeleteFin);
+        if (delFinErr) {
+          throw new Error('Gagal menghapus arsip final lama di Supabase.', { cause: delFinErr });
+        }
+      }
+    }
+
+    if (db.orders?.length) {
+      const { error: oUpErr } = await client.from('ekinerja_orders').upsert(
+        db.orders.map((o) => ({
+          id_order: o.ID_Order,
+          nomor_invoice: o.Nomor_Invoice,
+          id_user: o.ID_User,
+          username: o.Username,
+          nama_pemesan: o.Nama_Pemesan,
+          unit_kerja: o.Unit_Kerja,
+          paket_sewa: o.Paket_Sewa,
+          durasi_bulan: o.Durasi_Bulan,
+          harga_satuan: o.Harga_Satuan,
+          total_tagihan: o.Total_Tagihan,
+          status_pembayaran: o.Status_Pembayaran,
+          tanggal_order: o.Tanggal_Order,
+          jatuh_tempo: o.Jatuh_Tempo,
+          metode_bayar: o.Metode_Bayar || '',
+          bukti_catatan: o.Bukti_Catatan || '',
+          tanggal_bayar: o.Tanggal_Bayar || '',
+        })),
+      );
+      if (oUpErr) throw new Error('Gagal menyinkronkan pesanan/invoice ke Supabase.', { cause: oUpErr });
+    }
+
+    if (db.messages?.length) {
+      const { error: mUpErr } = await client.from('ekinerja_messages').upsert(
+        db.messages.map((m) => ({
+          id_pesan: m.ID_Pesan,
+          id_user: m.ID_User,
+          username: m.Username,
+          nama_pengirim: m.Nama_Pengirim,
+          kategori: m.Kategori,
+          subjek: m.Subjek,
+          isi_pesan: m.Isi_Pesan,
+          id_order_terkait: m.ID_Order_Terkait || '',
+          balasan_admin: m.Balasan_Admin || '',
+          dibalas_oleh: m.Dibalas_Oleh || '',
+          dibalas_pada: m.Dibalas_Pada || '',
+          status_pesan: m.Status_Pesan,
+        })),
+      );
+      if (mUpErr) throw new Error('Gagal menyinkronkan pesan ke Supabase.', { cause: mUpErr });
+    }
+  });
 }
 
 export async function upsertOrderToSupabase(order: OrderInvoice): Promise<void> {
@@ -836,121 +913,189 @@ export async function syncScopedUserDataToSupabase(
   idUser: string,
   db: EkinerjaDatabase,
 ): Promise<void> {
-  const client = getSupabaseClient();
-  if (!client) return;
+  return enqueueSupabaseWrite(async () => {
+    const client = getSupabaseClient();
+    if (!client) return;
 
-  const ownUser = db.users.find((u) => u.ID_User === idUser);
-  if (ownUser) {
-    const { error } = await client
-      .from('ekinerja_users')
-      .update({
-        nama_lengkap: ownUser.Nama_Lengkap,
-        nip: ownUser.NIP,
-        jabatan: ownUser.Jabatan,
-        unit_kerja: ownUser.Unit_Kerja,
-        email: ownUser.Email || '',
+    const serverAuth = findUserById(idUser);
+    const dbUser = db.users.find((u) => u.ID_User === idUser);
+    const effectiveUser = serverAuth?.profile || dbUser;
+    if (effectiveUser) {
+      const hash = getUserPasswordHash(idUser);
+      const { error } = await client.from('ekinerja_users').upsert({
+        id_user: idUser,
+        username: effectiveUser.Username,
+        ...(hash ? { password_hash: hash } : {}),
+        nama_lengkap: dbUser?.Nama_Lengkap || effectiveUser.Nama_Lengkap,
+        nip: dbUser?.NIP || effectiveUser.NIP,
+        jabatan: dbUser?.Jabatan || effectiveUser.Jabatan,
+        unit_kerja: dbUser?.Unit_Kerja || effectiveUser.Unit_Kerja,
+        role: effectiveUser.Role,
+        email: dbUser?.Email !== undefined ? dbUser.Email : effectiveUser.Email || '',
+        expires_at: effectiveUser.Expires_At || '2027-01-10',
+        is_active: effectiveUser.Is_Active ?? true,
+        paket_sewa: effectiveUser.Paket_Sewa || 'Bulanan',
         updated_at: new Date().toISOString(),
-      })
+      });
+      if (error) throw new Error('Gagal menyinkronkan profil pengguna ke Supabase.', { cause: error });
+    }
+
+    const scopedSettings: InstansiSettings = {
+      ...db.settings,
+      MONTHLY_PRICE_IDR: getServerMonthlyPriceIdr(),
+    };
+    const sErr = await upsertSettingsRowSafe(client, scopedSettings);
+    if (sErr) throw new Error('Gagal menyinkronkan pengaturan ke Supabase.', { cause: sErr });
+
+    const ownRhk = db.rhk.filter((r) => r.ID_User === idUser);
+    if (ownRhk.length) {
+      const { error } = await client.from('ekinerja_rhk').upsert(
+        ownRhk.map((r) => ({
+          id_rhk: r.ID_RHK,
+          id_user: idUser,
+          periode_tahun: r.Periode_Tahun,
+          jenis_rhk: r.Jenis_RHK,
+          rencana_hasil_kerja: r.Rencana_Hasil_Kerja,
+          rencana_aksi: r.Rencana_Aksi,
+          target_kuantitas: r.Target_Kuantitas,
+          satuan: r.Satuan,
+          analisis_excel_json: r.Analisis_Excel_JSON || '',
+        })),
+      );
+      if (error) throw new Error('Gagal menyinkronkan RHK ke Supabase.', { cause: error });
+    }
+
+    const existingRhk = await client.from('ekinerja_rhk').select('id_rhk').eq('id_user', idUser);
+    if (!existingRhk.error && existingRhk.data) {
+      const validIds = new Set(ownRhk.map((r) => r.ID_RHK));
+      const toDelete = existingRhk.data
+        .map((row: { id_rhk: string }) => row.id_rhk)
+        .filter((id) => !validIds.has(id));
+      if (toDelete.length) {
+        const { error: delErr } = await client
+          .from('ekinerja_rhk')
+          .delete()
+          .eq('id_user', idUser)
+          .in('id_rhk', toDelete);
+        if (delErr) throw new Error('Gagal menghapus RHK lama di Supabase.', { cause: delErr });
+      }
+    }
+
+    const ownLap = db.realisasi.filter((l) => l.ID_User === idUser);
+    if (ownLap.length) {
+      const { error } = await client.from('ekinerja_realisasi').upsert(
+        ownLap.map((l) => ({
+          id_laporan: l.ID_Laporan,
+          id_user: idUser,
+          id_rhk: l.ID_RHK,
+          tanggal: l.Tanggal,
+          judul_kegiatan: l.Judul_Kegiatan,
+          deskripsi_ai: l.Deskripsi_AI,
+          kuantitas_realisasi: l.Kuantitas_Realisasi,
+          link_bukti: l.Link_Bukti || '',
+          foto_base64_atau_url: l.Foto_Base64_Atau_URL || '',
+          status_verifikasi: l.Status_Verifikasi,
+          jam_kegiatan: l.Jam_Kegiatan || '',
+          shift_kerja: l.Shift_Kerja,
+          urutan: l.Urutan ?? 1,
+        })),
+      );
+      if (error) throw new Error('Gagal menyinkronkan realisasi ke Supabase.', { cause: error });
+    }
+
+    const existingLap = await client
+      .from('ekinerja_realisasi')
+      .select('id_laporan')
       .eq('id_user', idUser);
-    if (error) throw new Error('Gagal menyinkronkan profil pengguna ke Supabase.', { cause: error });
-  }
-
-  const ownRhk = db.rhk.filter((r) => r.ID_User === idUser);
-  if (ownRhk.length) {
-    const { error } = await client.from('ekinerja_rhk').upsert(
-      ownRhk.map((r) => ({
-        id_rhk: r.ID_RHK,
-        id_user: idUser,
-        periode_tahun: r.Periode_Tahun,
-        jenis_rhk: r.Jenis_RHK,
-        rencana_hasil_kerja: r.Rencana_Hasil_Kerja,
-        rencana_aksi: r.Rencana_Aksi,
-        target_kuantitas: r.Target_Kuantitas,
-        satuan: r.Satuan,
-        analisis_excel_json: r.Analisis_Excel_JSON || '',
-      })),
-    );
-    if (error) throw new Error('Gagal menyinkronkan RHK ke Supabase.', { cause: error });
-  }
-
-  const existingRhk = await client.from('ekinerja_rhk').select('id_rhk').eq('id_user', idUser);
-  if (!existingRhk.error && existingRhk.data) {
-    const validIds = new Set(ownRhk.map((r) => r.ID_RHK));
-    const toDelete = existingRhk.data
-      .map((row: { id_rhk: string }) => row.id_rhk)
-      .filter((id) => !validIds.has(id));
-    if (toDelete.length) {
-      await client.from('ekinerja_rhk').delete().eq('id_user', idUser).in('id_rhk', toDelete);
+    if (!existingLap.error && existingLap.data) {
+      const validLapIds = new Set(ownLap.map((l) => l.ID_Laporan));
+      const toDeleteLap = existingLap.data
+        .map((row: { id_laporan: string }) => row.id_laporan)
+        .filter((id) => !validLapIds.has(id));
+      if (toDeleteLap.length) {
+        const { error: delLapErr } = await client
+          .from('ekinerja_realisasi')
+          .delete()
+          .eq('id_user', idUser)
+          .in('id_laporan', toDeleteLap);
+        if (delLapErr) {
+          throw new Error('Gagal menghapus realisasi lama di Supabase.', { cause: delLapErr });
+        }
+      }
     }
-  }
 
-  const ownLap = db.realisasi.filter((l) => l.ID_User === idUser);
-  if (ownLap.length) {
-    const { error } = await client.from('ekinerja_realisasi').upsert(
-      ownLap.map((l) => ({
-        id_laporan: l.ID_Laporan,
-        id_user: idUser,
-        id_rhk: l.ID_RHK,
-        tanggal: l.Tanggal,
-        judul_kegiatan: l.Judul_Kegiatan,
-        deskripsi_ai: l.Deskripsi_AI,
-        kuantitas_realisasi: l.Kuantitas_Realisasi,
-        link_bukti: l.Link_Bukti || '',
-        foto_base64_atau_url: l.Foto_Base64_Atau_URL || '',
-        status_verifikasi: l.Status_Verifikasi,
-        jam_kegiatan: l.Jam_Kegiatan || '',
-        shift_kerja: l.Shift_Kerja,
-        urutan: l.Urutan ?? 1,
-      })),
-    );
-    if (error) throw new Error('Gagal menyinkronkan realisasi ke Supabase.', { cause: error });
-  }
-
-  const existingLap = await client
-    .from('ekinerja_realisasi')
-    .select('id_laporan')
-    .eq('id_user', idUser);
-  if (!existingLap.error && existingLap.data) {
-    const validLapIds = new Set(ownLap.map((l) => l.ID_Laporan));
-    const toDeleteLap = existingLap.data
-      .map((row: { id_laporan: string }) => row.id_laporan)
-      .filter((id) => !validLapIds.has(id));
-    if (toDeleteLap.length) {
-      await client
-        .from('ekinerja_realisasi')
-        .delete()
-        .eq('id_user', idUser)
-        .in('id_laporan', toDeleteLap);
+    const ownAttachments = (db.attachments || []).filter((a) => a.ID_User === idUser);
+    if (ownAttachments.length) {
+      const { error: aErr } = await client.from('ekinerja_attachments').upsert(
+        ownAttachments.map((a) => ({
+          id_lampiran: a.ID_Lampiran,
+          id_user: idUser,
+          id_rhk: a.ID_RHK || '',
+          tanggal: a.Tanggal,
+          file_name: a.File_Name,
+          file_type: a.File_Type,
+          mime_type: a.Mime_Type || '',
+          ringkasan_akademis: a.Ringkasan_Akademis,
+          temuan_utama: a.Temuan_Utama,
+          rekomendasi: a.Rekomendasi,
+          preview_data_url: a.Preview_Data_URL || '',
+          excel_data: a.Excel_Data || null,
+        })),
+      );
+      if (aErr) throw new Error('Gagal menyinkronkan lampiran dokumen ke Supabase.', { cause: aErr });
     }
-  }
 
-  const ownAttachments = (db.attachments || []).filter((a) => a.ID_User === idUser);
-  if (ownAttachments.length) {
-    await client.from('ekinerja_attachments').upsert(
-      ownAttachments.map((a) => ({
-        id_lampiran: a.ID_Lampiran,
-        id_user: idUser,
-        id_rhk: a.ID_RHK || '',
-        tanggal: a.Tanggal,
-        file_name: a.File_Name,
-        file_type: a.File_Type,
-        mime_type: a.Mime_Type || '',
-        ringkasan_akademis: a.Ringkasan_Akademis,
-        temuan_utama: a.Temuan_Utama,
-        rekomendasi: a.Rekomendasi,
-        preview_data_url: a.Preview_Data_URL || '',
-        excel_data: a.Excel_Data || null,
-      })),
-    );
-  }
+    const existingAtt = await client
+      .from('ekinerja_attachments')
+      .select('id_lampiran')
+      .eq('id_user', idUser);
+    if (!existingAtt.error && existingAtt.data) {
+      const validAttIds = new Set(ownAttachments.map((a) => a.ID_Lampiran));
+      const toDeleteAtt = existingAtt.data
+        .map((row: { id_lampiran: string }) => row.id_lampiran)
+        .filter((id) => !validAttIds.has(id));
+      if (toDeleteAtt.length) {
+        const { error: delAttErr } = await client
+          .from('ekinerja_attachments')
+          .delete()
+          .eq('id_user', idUser)
+          .in('id_lampiran', toDeleteAtt);
+        if (delAttErr) {
+          throw new Error('Gagal menghapus lampiran lama di Supabase.', { cause: delAttErr });
+        }
+      }
+    }
 
-  const ownFinalized = (db.finalizedReports || []).filter((f) => f.ID_User === idUser);
-  if (ownFinalized.length) {
-    await upsertFinalizedReportsSafe(
-      client,
-      ownFinalized.map((f) => ({ ...f, ID_User: idUser })),
-    );
-  }
+    const ownFinalized = (db.finalizedReports || []).filter((f) => f.ID_User === idUser);
+    if (ownFinalized.length) {
+      const fErr = await upsertFinalizedReportsSafe(
+        client,
+        ownFinalized.map((f) => ({ ...f, ID_User: idUser })),
+      );
+      if (fErr) throw new Error('Gagal menyinkronkan riwayat laporan final ke Supabase.', { cause: fErr });
+    }
+
+    const existingFin = await client
+      .from('ekinerja_finalized_reports')
+      .select('id_final')
+      .eq('id_user', idUser);
+    if (!existingFin.error && existingFin.data) {
+      const validFinIds = new Set(ownFinalized.map((f) => f.ID_Final));
+      const toDeleteFin = existingFin.data
+        .map((row: { id_final: string }) => row.id_final)
+        .filter((id) => !validFinIds.has(id));
+      if (toDeleteFin.length) {
+        const { error: delFinErr } = await client
+          .from('ekinerja_finalized_reports')
+          .delete()
+          .eq('id_user', idUser)
+          .in('id_final', toDeleteFin);
+        if (delFinErr) {
+          throw new Error('Gagal menghapus riwayat laporan lama di Supabase.', { cause: delFinErr });
+        }
+      }
+    }
+  });
 }
 
 export function isSupabaseRlsError(err: unknown): boolean {
@@ -969,6 +1114,8 @@ export interface SupabaseDiagnosticsResult {
   connected: boolean;
   writeAllowed: boolean;
   rlsBlocked: boolean;
+  schemaUpToDate: boolean;
+  missingColumns: string[];
   maskedHost: string;
   hasServiceRoleKey: boolean;
   hasAnonKey: boolean;
@@ -990,6 +1137,8 @@ export async function getSupabaseConnectionDiagnostics(): Promise<SupabaseDiagno
       connected: false,
       writeAllowed: false,
       rlsBlocked: false,
+      schemaUpToDate: false,
+      missingColumns: [],
       maskedHost: '',
       hasServiceRoleKey,
       hasAnonKey,
@@ -1029,26 +1178,56 @@ export async function getSupabaseConnectionDiagnostics(): Promise<SupabaseDiagno
 
   let writeAllowed = false;
   let rlsBlocked = false;
+  const missingColumns: string[] = [];
+
   if (missingCount === 0) {
     try {
-      // Non-mutating write probe: omits NOT NULL column `nama_instansi` so valid writes fail with 23502 and insert 0 rows, whereas RLS blocks return 42501
-      const { error: probeErr } = await client
-        .from('ekinerja_settings')
-        .insert({ id: '__diag_probe__' });
-      const probeState = classifySupabaseWriteProbeError(probeErr?.code, probeErr?.message);
-      writeAllowed = probeState.writeAllowed;
-      rlsBlocked = probeState.rlsBlocked;
+      const [settingsProbe, rhkProbe] = await Promise.all([
+        client.from('ekinerja_settings').insert({ id: '__diag_probe__' }),
+        client.from('ekinerja_rhk').insert({ id_rhk: '__diag_probe__' }),
+      ]);
+      const p1 = classifySupabaseWriteProbeError(settingsProbe.error?.code, settingsProbe.error?.message);
+      const p2 = classifySupabaseWriteProbeError(rhkProbe.error?.code, rhkProbe.error?.message);
+      rlsBlocked = p1.rlsBlocked || p2.rlsBlocked;
+      writeAllowed = !rlsBlocked && p1.writeAllowed && p2.writeAllowed;
     } catch {
       writeAllowed = false;
     }
+
+    const [colSettingsProbe, colFinalProbe] = await Promise.all([
+      client
+        .from('ekinerja_settings')
+        .select('geotag_label, google_drive_links, supabase_auto_sync')
+        .limit(1),
+      client
+        .from('ekinerja_finalized_reports')
+        .select('drive_target_label, drive_folder_url')
+        .limit(1),
+    ]);
+    if (
+      colSettingsProbe.error &&
+      classifySupabaseSchemaColumnError(colSettingsProbe.error.code, colSettingsProbe.error.message)
+    ) {
+      missingColumns.push('ekinerja_settings (geotag/drive/sync)');
+    }
+    if (
+      colFinalProbe.error &&
+      classifySupabaseSchemaColumnError(colFinalProbe.error.code, colFinalProbe.error.message)
+    ) {
+      missingColumns.push('ekinerja_finalized_reports (drive_target_label/drive_folder_url)');
+    }
   }
 
+  const schemaUpToDate = missingCount === 0 && missingColumns.length === 0;
+
   let message = `Koneksi ke host Supabase tidak dapat membaca tabel (${lastErrorMsg || 'periksa URL/Key atau jalankan Skrip SQL'}).`;
-  if (missingCount === 0 && writeAllowed) {
-    message = 'Terhubung ke Supabase. Seluruh 8 tabel skema E-Kinerja siap baca & tulis.';
+  if (missingCount === 0 && writeAllowed && schemaUpToDate) {
+    message = 'Terhubung ke Supabase. Seluruh 8 tabel & kolom terbaru siap baca & tulis.';
+  } else if (missingCount === 0 && writeAllowed && !schemaUpToDate) {
+    message = `Terhubung ke Supabase dan penulisan aktif, namun kolom terbaru belum dimigrasi (${missingColumns.join(', ')}). Jalankan skrip SQL terbaru di SQL Editor Supabase.`;
   } else if (missingCount === 0 && rlsBlocked) {
     message =
-      'Terhubung ke Supabase (8/8 tabel ditemukan), namun kebijakan Row Level Security (RLS) memblokir penulisan untuk Publishable/Anon Key. Tambahkan SUPABASE_SERVICE_ROLE_KEY atau jalankan kebijakan RLS di SQL Editor.';
+      'Terhubung ke Supabase (8/8 tabel ditemukan), namun kebijakan Row Level Security (RLS) memblokir penulisan untuk Publishable/Anon Key. Salin & jalankan Skrip SQL Pembuka Akses RLS di SQL Editor Supabase.';
   } else if (anyTableOk) {
     message = `Terhubung ke Supabase, namun ${missingCount} tabel belum tersedia. Jalankan skrip SQL skema di SQL Editor Supabase.`;
   }
@@ -1058,6 +1237,8 @@ export async function getSupabaseConnectionDiagnostics(): Promise<SupabaseDiagno
     connected: anyTableOk,
     writeAllowed,
     rlsBlocked,
+    schemaUpToDate,
+    missingColumns,
     maskedHost: maskSupabaseHost(url),
     hasServiceRoleKey,
     hasAnonKey,

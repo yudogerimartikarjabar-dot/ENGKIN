@@ -39,7 +39,9 @@ import {
   removeRealisasi,
   removeRhk,
   resetDatabaseToSeed,
+  saveDatabaseLocalOnly,
   setAuthToken,
+  subscribeSupabaseSyncEvents,
   syncMessagesList,
   syncOrdersList,
   syncUsersList,
@@ -159,14 +161,40 @@ export default function App() {
   useEffect(() => {
     if (!authUser || !getAuthToken()) return;
     let active = true;
-    void loadRemoteDatabaseIfConfigured().then((remoteDb) => {
+    let warnedRlsOnce = false;
+
+    const unsubscribe = subscribeSupabaseSyncEvents((ev) => {
+      if (!active) return;
+      if (ev.status === 'synced') {
+        setDb((prev) =>
+          saveDatabaseLocalOnly({
+            ...prev,
+            settings: {
+              ...prev.settings,
+              SUPABASE_LAST_SYNC_AT: ev.syncedAt,
+            },
+          }),
+        );
+      } else if (ev.status === 'rls_blocked' && !warnedRlsOnce) {
+        warnedRlsOnce = true;
+        showToast(ev.warning, true);
+      }
+    });
+
+    const hydrateAll = async () => {
+      const remoteDb = await loadRemoteDatabaseIfConfigured();
       if (active && remoteDb) {
         setDb(remoteDb);
       }
-    });
-    void hydrateBillingAndMessages();
+      if (active) {
+        await hydrateBillingAndMessages();
+      }
+    };
+
+    void hydrateAll();
     return () => {
       active = false;
+      unsubscribe();
     };
   }, [authUser]);
 
@@ -179,7 +207,7 @@ export default function App() {
 
   const handleLoginSuccess = (user: UserProfile, token: string) => {
     setAuthToken(token);
-    setDb(updateUserProfile(user));
+    setDb(updateUserProfile(user, true));
     setAuthUser(user);
     setActiveTab(user.Role === 'Admin' ? 'admin' : 'dashboard');
     showToast(`Selamat datang, ${user.Nama_Lengkap}.`);
@@ -187,7 +215,7 @@ export default function App() {
 
   const handleBootstrapAdminSuccess = (user: UserProfile, token: string) => {
     setAuthToken(token);
-    setDb(updateUserProfile(user));
+    setDb(updateUserProfile(user, true));
     setAuthUser(user);
     setActiveTab('admin');
     showToast('Akun Administrator Office berhasil diaktifkan.');
@@ -285,6 +313,10 @@ export default function App() {
 
   const handleSaveSettings = (nextSettings: InstansiSettings) => {
     setDb(updateInstansiSettings(nextSettings));
+  };
+
+  const handleSaveSettingsLocalOnly = (nextSettings: InstansiSettings) => {
+    setDb(updateInstansiSettings(nextSettings, true));
   };
 
   const handleApplyRecommendation = (payload: SelectedRecommendationPayload) => {
@@ -529,6 +561,7 @@ export default function App() {
               db={db}
               onReplaceDatabase={setDb}
               onSaveSettings={handleSaveSettings}
+              onSaveSettingsLocalOnly={handleSaveSettingsLocalOnly}
               onNotify={showToast}
             />
           )}

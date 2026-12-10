@@ -40,7 +40,11 @@ import {
   resolveNextActivitySchedule,
   sortRealisasiSequentially,
   summarizeUserBills,
+  SUPABASE_RLS_FIX_SQL,
+  SUPABASE_SCHEMA_TABLES,
 } from './ekinerjaLogic';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   ASRAMA_ACTIVITY_RECOMMENDATIONS,
   filterAsramaRecommendations,
@@ -659,4 +663,23 @@ test('buildProgressiveCameraConstraints & classifySupabaseSchemaColumnError work
   assert.equal(classifySupabaseSchemaColumnError('42501', 'new row violates row-level security policy'), false);
 });
 
+test('SUPABASE_RLS_FIX_SQL and supabase/schema.sql include executable RLS policies and GRANTs for all 8 tables', () => {
+  assert.equal(SUPABASE_SCHEMA_TABLES.length, 8);
+  assert.match(SUPABASE_RLS_FIX_SQL, /GRANT USAGE ON SCHEMA public TO anon, authenticated/i);
+  assert.match(SUPABASE_RLS_FIX_SQL, /CREATE POLICY/i);
+
+  const schemaSql = fs.readFileSync(path.resolve(process.cwd(), 'supabase/schema.sql'), 'utf8');
+  assert.match(schemaSql, /GRANT USAGE ON SCHEMA public TO anon, authenticated/i);
+
+  for (const tbl of SUPABASE_SCHEMA_TABLES) {
+    assert.ok(
+      SUPABASE_RLS_FIX_SQL.includes(tbl.tableName),
+      `SUPABASE_RLS_FIX_SQL missing table ${tbl.tableName}`,
+    );
+    assert.ok(
+      schemaSql.includes(`CREATE POLICY`) && schemaSql.includes(`ON public.${tbl.tableName}`),
+      `schema.sql missing executable RLS CREATE POLICY for ${tbl.tableName}`,
+    );
+  }
+});
 
