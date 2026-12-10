@@ -1398,3 +1398,128 @@ BEGIN
   END LOOP;
 END $$;`;
 
+export interface SupabaseUserUpsertRow {
+  id_user: string;
+  username: string;
+  password_hash: string;
+  nama_lengkap: string;
+  nip: string;
+  jabatan: string;
+  unit_kerja: string;
+  role: 'Admin' | 'Pegawai';
+  email: string;
+  expires_at: string;
+  is_active: boolean;
+  paket_sewa: string;
+  updated_at: string;
+}
+
+export function prepareSupabaseUserRows(params: {
+  serverUsers: UserProfile[];
+  clientUsers: UserProfile[];
+  remoteExisting?: Array<{
+    id_user: string;
+    username?: string | null;
+    password_hash?: string | null;
+  }>;
+  getPasswordHash: (idUser: string) => string;
+  nowIso?: string;
+}): {
+  rows: SupabaseUserUpsertRow[];
+  validUserIds: Set<string>;
+  idRemap: Record<string, string>;
+} {
+  const nowIso = params.nowIso || new Date().toISOString();
+  const remoteHashById = new Map<string, string>();
+  const remoteIdByUsername = new Map<string, string>();
+
+  for (const r of params.remoteExisting || []) {
+    if (!r?.id_user) continue;
+    if (r.password_hash) remoteHashById.set(r.id_user, String(r.password_hash));
+    const cleanUname = String(r.username || '')
+      .trim()
+      .toLowerCase();
+    if (cleanUname && !remoteIdByUsername.has(cleanUname)) {
+      remoteIdByUsername.set(cleanUname, r.id_user);
+    }
+  }
+
+  const serverById = new Map<string, UserProfile>();
+  for (const u of params.serverUsers) {
+    if (u?.ID_User) serverById.set(u.ID_User, u);
+  }
+
+  const mergedById = new Map<string, UserProfile>();
+  for (const u of params.serverUsers) {
+    if (u?.ID_User) mergedById.set(u.ID_User, { ...u });
+  }
+  for (const cu of params.clientUsers) {
+    if (!cu?.ID_User) continue;
+    const sv = serverById.get(cu.ID_User);
+    if (sv) {
+      mergedById.set(cu.ID_User, {
+        ...cu,
+        Role: sv.Role,
+        Expires_At: sv.Expires_At,
+        Is_Active: sv.Is_Active,
+        Paket_Sewa: sv.Paket_Sewa,
+      });
+    } else {
+      mergedById.set(cu.ID_User, { ...cu });
+    }
+  }
+
+  const rowsByUsername = new Map<string, SupabaseUserUpsertRow>();
+  const idRemap: Record<string, string> = {};
+
+  for (const user of mergedById.values()) {
+    const rawId = String(user.ID_User || '').trim();
+    if (!rawId) continue;
+    const cleanUsername =
+      String(user.Username || rawId)
+        .trim()
+        .toLowerCase() || rawId.toLowerCase();
+
+    const remoteOwnerId = remoteIdByUsername.get(cleanUsername);
+    const targetId = remoteOwnerId && remoteOwnerId !== rawId ? remoteOwnerId : rawId;
+    if (targetId !== rawId) {
+      idRemap[rawId] = targetId;
+    }
+
+    const memHash = params.getPasswordHash(targetId) || params.getPasswordHash(rawId) || '';
+    const existingRemoteHash = remoteHashById.get(targetId) || '';
+    const candidateRow: SupabaseUserUpsertRow = {
+      id_user: targetId,
+      username: cleanUsername,
+      password_hash: memHash || existingRemoteHash || '',
+      nama_lengkap: String(user.Nama_Lengkap || cleanUsername).trim() || cleanUsername,
+      nip: String(user.NIP ?? ''),
+      jabatan: String(user.Jabatan ?? ''),
+      unit_kerja: String(user.Unit_Kerja ?? ''),
+      role: user.Role === 'Admin' ? 'Admin' : 'Pegawai',
+      email: String(user.Email ?? ''),
+      expires_at: String(user.Expires_At || '2027-01-10'),
+      is_active: user.Is_Active ?? true,
+      paket_sewa: String(user.Paket_Sewa || 'Bulanan'),
+      updated_at: nowIso,
+    };
+
+    const existingPicked = rowsByUsername.get(cleanUsername);
+    if (!existingPicked) {
+      rowsByUsername.set(cleanUsername, candidateRow);
+    } else {
+      if (existingPicked.id_user !== targetId) {
+        idRemap[targetId] = existingPicked.id_user;
+      }
+      if (!existingPicked.password_hash && candidateRow.password_hash) {
+        existingPicked.password_hash = candidateRow.password_hash;
+      }
+    }
+  }
+
+  const rows = Array.from(rowsByUsername.values());
+  const validUserIds = new Set(rows.map((r) => r.id_user));
+  return { rows, validUserIds, idRemap };
+}
+
+

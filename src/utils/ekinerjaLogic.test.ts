@@ -37,6 +37,7 @@ import {
   parseDurationMinutesFromRange,
   parseImportedRhkEntries,
   parseTimeAndDurationFromAi,
+  prepareSupabaseUserRows,
   resolveNextActivitySchedule,
   sortRealisasiSequentially,
   summarizeUserBills,
@@ -682,4 +683,76 @@ test('SUPABASE_RLS_FIX_SQL and supabase/schema.sql include executable RLS polici
     );
   }
 });
+
+test('prepareSupabaseUserRows emits uniform non-null keys (no omitted password_hash) and resolves username collisions', () => {
+  const { rows, validUserIds, idRemap } = prepareSupabaseUserRows({
+    serverUsers: [
+      {
+        ID_User: 'USR-ADMIN-01',
+        Username: 'admin',
+        Nama_Lengkap: 'Administrator Office',
+        NIP: '198001012010011001',
+        Jabatan: 'Admin',
+        Unit_Kerja: 'Office',
+        Role: 'Admin',
+        Is_Active: true,
+        Paket_Sewa: 'Administrator',
+        Nama_Penilai: '',
+        NIP_Penilai: '',
+        Jabatan_Penilai: '',
+      },
+      {
+        ID_User: 'USR-002',
+        Username: 'yudo',
+        Nama_Lengkap: 'Yudo',
+        NIP: '123',
+        Jabatan: 'Wali Asrama',
+        Unit_Kerja: 'Asrama',
+        Role: 'Pegawai',
+        Is_Active: true,
+        Paket_Sewa: 'Bulanan',
+        Nama_Penilai: '',
+        NIP_Penilai: '',
+        Jabatan_Penilai: '',
+      },
+    ],
+    clientUsers: [
+      {
+        ID_User: 'USR-OLD-ADMIN',
+        Username: 'Admin',
+        Nama_Lengkap: 'Old Admin',
+        NIP: undefined as unknown as string,
+        Jabatan: undefined as unknown as string,
+        Unit_Kerja: undefined as unknown as string,
+        Role: 'Admin',
+        Nama_Penilai: '',
+        NIP_Penilai: '',
+        Jabatan_Penilai: '',
+      },
+    ],
+    remoteExisting: [
+      { id_user: 'USR-ADMIN-01', username: 'admin', password_hash: 'salt:hashadmin' },
+      { id_user: 'USR-002', username: 'yudo', password_hash: '' },
+    ],
+    getPasswordHash: (id) => (id === 'USR-ADMIN-01' ? 'salt:hashadmin' : ''),
+    nowIso: '2026-12-10T00:00:00.000Z',
+  });
+
+  assert.equal(rows.length, 2);
+  assert.equal(idRemap['USR-OLD-ADMIN'], 'USR-ADMIN-01');
+  assert.ok(validUserIds.has('USR-ADMIN-01'));
+  assert.ok(validUserIds.has('USR-002'));
+
+  // Every row must explicitly include password_hash as a string (never undefined/omitted)
+  for (const row of rows) {
+    assert.equal('password_hash' in row, true);
+    assert.equal(typeof row.password_hash, 'string');
+    assert.equal(typeof row.nip, 'string');
+    assert.equal(typeof row.jabatan, 'string');
+    assert.equal(typeof row.unit_kerja, 'string');
+  }
+  assert.equal(rows.find((r) => r.id_user === 'USR-ADMIN-01')?.password_hash, 'salt:hashadmin');
+  assert.equal(rows.find((r) => r.id_user === 'USR-002')?.password_hash, '');
+});
+
 
