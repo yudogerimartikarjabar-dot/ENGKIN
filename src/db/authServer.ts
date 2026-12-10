@@ -134,6 +134,15 @@ export function bootstrapFirstAdmin(
     throw new Error('Akun Admin sudah diaktifkan sebelumnya.');
   }
   const cleanUser = username.trim().toLowerCase() || 'admin';
+  const existingConflict = memoryUsers.get(cleanUser);
+  if (existingConflict && existingConflict.profile.ID_User !== 'USR-ADMIN-01') {
+    throw new Error(`Username "${cleanUser}" sudah digunakan oleh akun lain.`);
+  }
+  for (const [k, rec] of memoryUsers.entries()) {
+    if (rec.profile.ID_User === 'USR-ADMIN-01') {
+      memoryUsers.delete(k);
+    }
+  }
   const adminProfile: UserProfile = {
     ID_User: 'USR-ADMIN-01',
     Username: cleanUser,
