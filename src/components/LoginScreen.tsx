@@ -50,10 +50,23 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [pubSending, setPubSending] = useState(false);
   const [pubFeedback, setPubFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
+  const parseSafeJson = async <T,>(res: Response): Promise<{ parsed: T | null; rawText: string }> => {
+    const rawText = await res.text();
+    if (!rawText) return { parsed: null, rawText: '' };
+    try {
+      return { parsed: JSON.parse(rawText) as T, rawText };
+    } catch {
+      return { parsed: null, rawText };
+    }
+  };
+
   useEffect(() => {
     let active = true;
     void fetch('/api/auth/bootstrap-status')
-      .then((res) => res.json())
+      .then(async (res) => {
+        const { parsed } = await parseSafeJson<{ hasAdmin?: boolean }>(res);
+        return parsed || {};
+      })
       .then((data: { hasAdmin?: boolean }) => {
         if (!active) return;
         const adminExists = Boolean(data.hasAdmin);
@@ -86,32 +99,39 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username: username.trim(), password }),
       });
-      const data = (await res.json()) as {
+      const { parsed } = await parseSafeJson<{
         success?: boolean;
         user?: UserProfile;
         token?: string;
         code?: 'SUBSCRIPTION_EXPIRED' | 'ACCOUNT_DISABLED';
         expiresAt?: string;
         message?: string;
-      };
+      }>(res);
 
-      if (res.status === 403 && data.code) {
+      if (!parsed) {
+        setErrorMsg(
+          `Server autentikasi merespons tidak valid (HTTP ${res.status}). Pastikan endpoint /api aktif atau muat ulang halaman.`,
+        );
+        return;
+      }
+
+      if (res.status === 403 && parsed.code) {
         setExpiredNotice({
-          code: data.code,
-          expiresAt: data.expiresAt,
+          code: parsed.code,
+          expiresAt: parsed.expiresAt,
           message:
-            data.message ||
+            parsed.message ||
             'Masa aktif akun telah berakhir. Hubungi Office untuk perpanjangan.',
         });
         return;
       }
 
-      if (!res.ok || !data.success || !data.user || !data.token) {
-        setErrorMsg(data.message || 'Gagal masuk. Periksa username dan kata sandi.');
+      if (!res.ok || !parsed.success || !parsed.user || !parsed.token) {
+        setErrorMsg(parsed.message || 'Gagal masuk. Periksa username dan kata sandi.');
         return;
       }
 
-      onLoginSuccess(data.user, data.token);
+      onLoginSuccess(parsed.user, parsed.token);
     } catch {
       setErrorMsg('Tidak dapat terhubung ke server autentikasi.');
     } finally {
@@ -135,19 +155,26 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           namaLengkap: namaAdmin.trim() || 'Administrator Office',
         }),
       });
-      const data = (await res.json()) as {
+      const { parsed } = await parseSafeJson<{
         success?: boolean;
         user?: UserProfile;
         token?: string;
         message?: string;
-      };
+      }>(res);
 
-      if (!res.ok || !data.success || !data.user || !data.token) {
-        setErrorMsg(data.message || 'Gagal mengaktifkan akun Admin.');
+      if (!parsed) {
+        setErrorMsg(
+          `Server aktivasi Admin merespons tidak valid (HTTP ${res.status}). Pastikan endpoint /api aktif.`,
+        );
         return;
       }
 
-      onBootstrapAdminSuccess(data.user, data.token);
+      if (!res.ok || !parsed.success || !parsed.user || !parsed.token) {
+        setErrorMsg(parsed.message || 'Gagal mengaktifkan akun Admin.');
+        return;
+      }
+
+      onBootstrapAdminSuccess(parsed.user, parsed.token);
     } catch {
       setErrorMsg('Tidak dapat terhubung ke server untuk aktivasi Admin.');
     } finally {
@@ -171,14 +198,21 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           isiPesan: pubIsi.trim(),
         }),
       });
-      const data = (await res.json()) as { success?: boolean; message?: string };
-      if (!res.ok || !data.success) {
-        setPubFeedback({ ok: false, text: data.message || 'Gagal mengirim pesan ke Admin.' });
+      const { parsed } = await parseSafeJson<{ success?: boolean; message?: string }>(res);
+      if (!parsed) {
+        setPubFeedback({
+          ok: false,
+          text: `Server merespons tidak valid (HTTP ${res.status}).`,
+        });
+        return;
+      }
+      if (!res.ok || !parsed.success) {
+        setPubFeedback({ ok: false, text: parsed.message || 'Gagal mengirim pesan ke Admin.' });
         return;
       }
       setPubFeedback({
         ok: true,
-        text: data.message || 'Pesan Anda terkirim ke Admin Office.',
+        text: parsed.message || 'Pesan Anda terkirim ke Admin Office.',
       });
       setPubIsi('');
     } catch {

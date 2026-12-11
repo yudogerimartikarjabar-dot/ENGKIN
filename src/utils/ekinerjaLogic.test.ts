@@ -51,7 +51,13 @@ import {
   filterAsramaRecommendations,
   getRecommendationsForRhk,
 } from './asramaRecommendations';
-import { hydrateAuthUsersFromList, listAllUsers } from '../db/authServer';
+import {
+  hydrateAuthUsersFromList,
+  listAllUsers,
+  signSessionToken,
+  verifySessionToken,
+} from '../db/authServer';
+import vercelHandler from '../../api/index';
 import { MasterRHK, RealisasiKinerja } from '../types/ekinerja';
 
 const sampleRhk: MasterRHK[] = [
@@ -779,6 +785,132 @@ test('hydrateAuthUsersFromList and listAllUsers deduplicate USR-002 when usernam
   assert.equal(usr002Matches.length, 1);
   assert.equal(usr002Matches[0].Username, 'yudo geri');
 });
+
+test('signSessionToken and verifySessionToken issue and validate HMAC tokens across calls', () => {
+  const token = signSessionToken({
+    ID_User: 'USR-002',
+    Username: 'yudo geri',
+    Nama_Lengkap: 'Yudo Geri Martikar',
+    NIP: '198612152026221001',
+    Jabatan: 'Wali Asrama',
+    Unit_Kerja: 'Sekolah Rakyat',
+    Role: 'Pegawai',
+    Is_Active: true,
+    Paket_Sewa: 'Bulanan',
+    Nama_Penilai: '',
+    NIP_Penilai: '',
+    Jabatan_Penilai: '',
+  });
+  const decoded = verifySessionToken(token);
+  assert.deepEqual(decoded, { uid: 'USR-002', username: 'yudo geri', role: 'Pegawai' });
+  assert.equal(verifySessionToken(`${token}tampered`), null);
+});
+
+test('vercel.json configures api/index rewrite, schema.sql includeFiles, and SPA fallback', () => {
+  const raw = fs.readFileSync(path.resolve(process.cwd(), 'vercel.json'), 'utf8');
+  const parsed = JSON.parse(raw) as {
+    buildCommand?: string;
+    outputDirectory?: string;
+    functions?: Record<string, { includeFiles?: string }>;
+    rewrites?: Array<{ source: string; destination: string }>;
+  };
+  assert.equal(parsed.buildCommand, 'npm run build');
+  assert.equal(parsed.outputDirectory, 'dist');
+  assert.equal(parsed.functions?.['api/index.ts']?.includeFiles, 'supabase/schema.sql');
+  assert.ok(
+    parsed.rewrites?.some((r) => r.source === '/api/(.*)' && r.destination === '/api/index?__route=$1'),
+  );
+  assert.ok(parsed.rewrites?.some((r) => r.source === '/(.*)' && r.destination === '/index.html'));
+});
+
+test('Vercel api/index handler rewrites __route=health and serves JSON /api/health', async () => {
+  const { PassThrough } = await import('node:stream');
+  const http = await import('node:http');
+
+  const socket = new PassThrough();
+  const req = new http.IncomingMessage(socket as never);
+  req.method = 'GET';
+  req.url = '/api/index?__route=health';
+  req.headers = { host: 'engkin.vercel.app' };
+
+  const res = new http.ServerResponse(req);
+  const chunks: Buffer[] = [];
+  const origWrite = res.write.bind(res);
+  const origEnd = res.end.bind(res);
+
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Vercel handler timed out')), 5000);
+    res.write = ((chunk: unknown, ...rest: unknown[]) => {
+      if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+      return origWrite(chunk as never, ...(rest as [never]));
+    }) as typeof res.write;
+    res.end = ((chunk?: unknown, ...rest: unknown[]) => {
+      if (chunk && typeof chunk !== 'function') {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+      }
+      const out = origEnd(chunk as never, ...(rest as [never]));
+      clearTimeout(timer);
+      resolve();
+      return out;
+    }) as typeof res.end;
+
+    vercelHandler(req, res);
+  });
+
+  const bodyText = Buffer.concat(chunks).toString('utf8');
+  assert.equal(res.statusCode, 200);
+  const body = JSON.parse(bodyText) as { ok?: boolean; supabaseConfigured?: boolean };
+  assert.equal(body.ok, true);
+  assert.equal(body.supabaseConfigured, true);
+});
+
+test('Vercel api/index handler preserves pre-parsed POST req.body for Express routes', async () => {
+  const { PassThrough } = await import('node:stream');
+  const http = await import('node:http');
+
+  const socket = new PassThrough();
+  const req = new http.IncomingMessage(socket as never) as InstanceType<typeof http.IncomingMessage> & {
+    body?: unknown;
+  };
+  req.method = 'POST';
+  req.url = '/api/index?__route=auth/login';
+  req.headers = { host: 'engkin.vercel.app', 'content-type': 'application/json' };
+  req.body = { username: 'yudo geri', password: '' };
+
+  const res = new http.ServerResponse(req);
+  const chunks: Buffer[] = [];
+  const origWrite = res.write.bind(res);
+  const origEnd = res.end.bind(res);
+
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Vercel POST handler timed out')), 5000);
+    res.write = ((chunk: unknown, ...rest: unknown[]) => {
+      if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+      return origWrite(chunk as never, ...(rest as [never]));
+    }) as typeof res.write;
+    res.end = ((chunk?: unknown, ...rest: unknown[]) => {
+      if (chunk && typeof chunk !== 'function') {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+      }
+      const out = origEnd(chunk as never, ...(rest as [never]));
+      clearTimeout(timer);
+      resolve();
+      return out;
+    }) as typeof res.end;
+
+    vercelHandler(req, res);
+  });
+
+  const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+    success?: boolean;
+    message?: string;
+  };
+  assert.equal(res.statusCode, 400);
+  assert.equal(body.success, false);
+  assert.match(body.message || '', /wajib diisi/i);
+});
+
+
 
 
 

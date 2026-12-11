@@ -35,13 +35,20 @@ import {
   setServerMonthlyPriceIdr,
 } from './billingServer.ts';
 
+const DEFAULT_SUPABASE_URL = 'https://dbgizeeuacwwxnfvhlup.supabase.co';
+const DEFAULT_SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_597f8JkjiaudDkKjhFN0hA_2S_CXuNh';
+
 function getSupabaseConfig(): { url: string; key: string } | null {
-  const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
+  const url = (
+    process.env.SUPABASE_URL ||
+    process.env.VITE_SUPABASE_URL ||
+    DEFAULT_SUPABASE_URL
+  ).trim();
   const key = (
     process.env.SUPABASE_SERVICE_ROLE_KEY ||
     process.env.SUPABASE_ANON_KEY ||
     process.env.VITE_SUPABASE_ANON_KEY ||
-    ''
+    DEFAULT_SUPABASE_PUBLISHABLE_KEY
   ).trim();
   if (!url || !key) return null;
   return { url, key };
@@ -1157,10 +1164,15 @@ export interface SupabaseDiagnosticsResult {
 }
 
 export async function getSupabaseConnectionDiagnostics(): Promise<SupabaseDiagnosticsResult> {
-  const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
+  const cfg = getSupabaseConfig();
+  const url = cfg?.url || '';
   const hasServiceRoleKey = Boolean((process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim());
   const hasAnonKey = Boolean(
-    (process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || '').trim(),
+    (
+      process.env.SUPABASE_ANON_KEY ||
+      process.env.VITE_SUPABASE_ANON_KEY ||
+      DEFAULT_SUPABASE_PUBLISHABLE_KEY
+    ).trim(),
   );
   const client = getSupabaseClient();
 

@@ -5,7 +5,21 @@ import { INITIAL_EKINERJA_DB } from '../utils/seedData.ts';
 import { addMonthsToIsoDate, checkAccountSubscriptionStatus } from '../utils/ekinerjaLogic.ts';
 
 const SESSION_SECRET =
-  process.env.AUTH_SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
+  process.env.AUTH_SESSION_SECRET?.trim() ||
+  crypto
+    .createHash('sha256')
+    .update(
+      `${process.env.SUPABASE_URL || 'https://dbgizeeuacwwxnfvhlup.supabase.co'}::${process.env.SUPABASE_ANON_KEY || 'sb_publishable_597f8JkjiaudDkKjhFN0hA_2S_CXuNh'}::ekinerja-session-v1`,
+    )
+    .digest('hex');
+
+type AuthHydratorFn = (context: string) => Promise<void>;
+let authHydrator: AuthHydratorFn | null = null;
+let authHydratedOnce = false;
+
+export function setAuthHydrator(fn: AuthHydratorFn): void {
+  authHydrator = fn;
+}
 
 interface StoredUserRecord {
   profile: UserProfile;
@@ -302,7 +316,11 @@ export interface AuthedRequest extends Request {
   authUser?: UserProfile;
 }
 
-export function requireAuthSession(req: AuthedRequest, res: Response, next: NextFunction): void {
+export async function requireAuthSession(
+  req: AuthedRequest,
+  res: Response,
+  next: NextFunction,
+): Promise<void> {
   const header = req.headers.authorization;
   if (!header || !header.startsWith('Bearer ')) {
     res.status(401).json({ success: false, message: 'Sesi login diperlukan.' });
@@ -313,6 +331,14 @@ export function requireAuthSession(req: AuthedRequest, res: Response, next: Next
   if (!decoded) {
     res.status(401).json({ success: false, message: 'Sesi telah berakhir atau tidak valid.' });
     return;
+  }
+  if (authHydrator && (!authHydratedOnce || !findUserById(decoded.uid))) {
+    authHydratedOnce = true;
+    try {
+      await authHydrator('auth-session');
+    } catch {
+      // Fall back to in-memory seed/session cache
+    }
   }
   const rec = findUserById(decoded.uid);
   if (!rec) {
@@ -334,7 +360,7 @@ export function requireAuthSession(req: AuthedRequest, res: Response, next: Next
 }
 
 export function requireAdminSession(req: AuthedRequest, res: Response, next: NextFunction): void {
-  requireAuthSession(req, res, () => {
+  void requireAuthSession(req, res, () => {
     if (req.authUser?.Role !== 'Admin') {
       res.status(403).json({ success: false, message: 'Hanya Admin yang dapat mengakses fitur ini.' });
       return;
