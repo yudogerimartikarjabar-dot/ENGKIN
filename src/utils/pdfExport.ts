@@ -14,6 +14,7 @@ import {
   formatPeriodeBulanTahun,
   formatTanggalIndoShort,
   getPaperDimensionsMm,
+  getRealisasiPhotos,
   sortRealisasiSequentially,
 } from './ekinerjaLogic';
 
@@ -59,6 +60,57 @@ function addImageFitBox(
   } catch {
     // ignore invalid image
   }
+}
+
+function computeMultiPhotoCellHeight(photoCount: number): number {
+  if (photoCount <= 0) return 0;
+  if (photoCount === 1) return 27;
+  if (photoCount === 2) return 47;
+  const rows = Math.ceil(photoCount / 2);
+  return Math.min(180, rows * 20 + 4);
+}
+
+function drawMultiPhotosInCell(
+  doc: jsPDF,
+  photos: string[],
+  cellX: number,
+  cellY: number,
+  cellWidth: number,
+  cellHeight: number,
+): void {
+  const validPhotos = photos.filter((src) => src.startsWith('data:image/'));
+  if (!validPhotos.length) return;
+
+  const pad = 1.4;
+  const innerW = Math.max(8, cellWidth - pad * 2);
+  const innerH = Math.max(8, cellHeight - pad * 2);
+
+  if (validPhotos.length === 1) {
+    addImageFitBox(doc, validPhotos[0], cellX + pad, cellY + pad, innerW, innerH);
+    return;
+  }
+
+  if (validPhotos.length === 2) {
+    const gap = 1.2;
+    const boxH = Math.max(6, (innerH - gap) / 2);
+    addImageFitBox(doc, validPhotos[0], cellX + pad, cellY + pad, innerW, boxH);
+    addImageFitBox(doc, validPhotos[1], cellX + pad, cellY + pad + boxH + gap, innerW, boxH);
+    return;
+  }
+
+  const cols = 2;
+  const rows = Math.ceil(validPhotos.length / cols);
+  const gap = 1.2;
+  const boxW = Math.max(6, (innerW - gap) / cols);
+  const boxH = Math.max(6, (innerH - gap * (rows - 1)) / rows);
+
+  validPhotos.forEach((src, idx) => {
+    const row = Math.floor(idx / cols);
+    const col = idx % cols;
+    const bx = cellX + pad + col * (boxW + gap);
+    const by = cellY + pad + row * (boxH + gap);
+    addImageFitBox(doc, src, bx, by, boxW, boxH);
+  });
 }
 
 function drawKopSurat(
@@ -325,13 +377,14 @@ export function buildEkinerjaPdfDoc({
     const actRows = consolidated.combinedActivities.length
       ? consolidated.combinedActivities.map((l, idx) => {
           const rIdx = allMyRhk.findIndex((r) => r.ID_RHK === l.ID_RHK);
+          const photos = getRealisasiPhotos(l);
           return [
             String(idx + 1),
             formatTanggalIndoShort(l.Tanggal),
             `${l.Jam_Kegiatan || '-'}\n(${l.Shift_Kerja})`,
             rIdx >= 0 ? `RHK ${rIdx + 1}` : '-',
             l.Deskripsi_AI || l.Judul_Kegiatan,
-            l.Foto_Base64_Atau_URL ? '' : 'Tidak ada foto',
+            photos.length ? '' : 'Tidak ada foto',
           ];
         })
       : [['-', '-', '-', '-', 'Belum ada kegiatan harian tercatat pada periode ini.', '-']];
@@ -340,7 +393,7 @@ export function buildEkinerjaPdfDoc({
     const colTgl = 19;
     const colJam = 23;
     const colRhk = 15;
-    const colDok = 34;
+    const colDok = 36;
     const colDesc = Math.max(45, contentWidth - (colNo + colTgl + colJam + colRhk + colDok));
 
     autoTable(doc, {
@@ -373,24 +426,24 @@ export function buildEkinerjaPdfDoc({
         5: { cellWidth: colDok, halign: 'center' },
       },
       didParseCell: (data) => {
-        if (
-          data.section === 'body' &&
-          consolidated.combinedActivities[data.row.index]?.Foto_Base64_Atau_URL
-        ) {
-          data.cell.styles.minCellHeight = 26;
+        if (data.section === 'body') {
+          const photos = getRealisasiPhotos(consolidated.combinedActivities[data.row.index]);
+          const minH = computeMultiPhotoCellHeight(photos.length);
+          if (minH > 0) data.cell.styles.minCellHeight = minH;
         }
       },
       didDrawCell: (data) => {
         if (data.section === 'body' && data.column.index === 5) {
           const item = consolidated.combinedActivities[data.row.index];
-          if (item?.Foto_Base64_Atau_URL?.startsWith('data:image/')) {
-            addImageFitBox(
+          const photos = getRealisasiPhotos(item);
+          if (photos.length) {
+            drawMultiPhotosInCell(
               doc,
-              item.Foto_Base64_Atau_URL,
-              data.cell.x + 1.5,
-              data.cell.y + 1.5,
-              data.cell.width - 3,
-              data.cell.height - 3,
+              photos,
+              data.cell.x,
+              data.cell.y,
+              data.cell.width,
+              data.cell.height,
             );
           }
         }
@@ -448,13 +501,14 @@ export function buildEkinerjaPdfDoc({
       ? dayActivities.map((l, idx) => {
           const rIdx = allMyRhk.findIndex((r) => r.ID_RHK === l.ID_RHK);
           const rhkCode = rIdx >= 0 ? `RHK ${rIdx + 1}` : '-';
+          const photos = getRealisasiPhotos(l);
           return [
             String(idx + 1),
             formatTanggalIndoShort(l.Tanggal),
             l.Jam_Kegiatan || '-',
             rhkCode,
             l.Deskripsi_AI || l.Judul_Kegiatan,
-            l.Foto_Base64_Atau_URL ? '' : 'Tidak ada foto',
+            photos.length ? '' : 'Tidak ada foto',
           ];
         })
       : [['-', formatTanggalIndoShort(selectedDate), '-', '-', 'Belum ada kegiatan tercatat pada tanggal ini.', '-']];
@@ -463,7 +517,7 @@ export function buildEkinerjaPdfDoc({
     const colTgl = 20;
     const colJam = 23;
     const colRhk = 16;
-    const colDok = 36;
+    const colDok = 38;
     const colDesc = Math.max(45, contentWidth - (colNo + colTgl + colJam + colRhk + colDok));
 
     autoTable(doc, {
@@ -496,21 +550,24 @@ export function buildEkinerjaPdfDoc({
         5: { cellWidth: colDok, halign: 'center' },
       },
       didParseCell: (data) => {
-        if (data.section === 'body' && dayActivities[data.row.index]?.Foto_Base64_Atau_URL) {
-          data.cell.styles.minCellHeight = 27;
+        if (data.section === 'body') {
+          const photos = getRealisasiPhotos(dayActivities[data.row.index]);
+          const minH = computeMultiPhotoCellHeight(photos.length);
+          if (minH > 0) data.cell.styles.minCellHeight = minH;
         }
       },
       didDrawCell: (data) => {
         if (data.section === 'body' && data.column.index === 5) {
           const item = dayActivities[data.row.index];
-          if (item?.Foto_Base64_Atau_URL?.startsWith('data:image/')) {
-            addImageFitBox(
+          const photos = getRealisasiPhotos(item);
+          if (photos.length) {
+            drawMultiPhotosInCell(
               doc,
-              item.Foto_Base64_Atau_URL,
-              data.cell.x + 1.5,
-              data.cell.y + 1.5,
-              data.cell.width - 3,
-              data.cell.height - 3,
+              photos,
+              data.cell.x,
+              data.cell.y,
+              data.cell.width,
+              data.cell.height,
             );
           }
         }
@@ -581,20 +638,23 @@ export function buildEkinerjaPdfDoc({
       y += 5;
 
       const rows = lapRhk.length
-        ? lapRhk.map((l, idx) => [
-            String(idx + 1),
-            formatTanggalIndoShort(l.Tanggal),
-            l.Jam_Kegiatan || '-',
-            l.Shift_Kerja,
-            l.Deskripsi_AI || l.Judul_Kegiatan,
-            l.Foto_Base64_Atau_URL ? '' : 'Tidak ada foto',
-          ])
+        ? lapRhk.map((l, idx) => {
+            const photos = getRealisasiPhotos(l);
+            return [
+              String(idx + 1),
+              formatTanggalIndoShort(l.Tanggal),
+              l.Jam_Kegiatan || '-',
+              l.Shift_Kerja,
+              l.Deskripsi_AI || l.Judul_Kegiatan,
+              photos.length ? '' : 'Tidak ada foto',
+            ];
+          })
         : [['-', '-', '-', '-', `Belum ada kegiatan tercatat untuk RHK ${rhkNumber} pada periode ini.`, '-']];
 
       const colNo = 9;
       const colTgl = 21;
       const colJam = 24;
-      const colShift = 15;
+      const colShift = 16;
       const colDok = 38;
       const colDesc = Math.max(45, contentWidth - (colNo + colTgl + colJam + colShift + colDok));
 
@@ -628,21 +688,24 @@ export function buildEkinerjaPdfDoc({
           5: { cellWidth: colDok, halign: 'center' },
         },
         didParseCell: (data) => {
-          if (data.section === 'body' && lapRhk[data.row.index]?.Foto_Base64_Atau_URL) {
-            data.cell.styles.minCellHeight = 28;
+          if (data.section === 'body') {
+            const photos = getRealisasiPhotos(lapRhk[data.row.index]);
+            const minH = computeMultiPhotoCellHeight(photos.length);
+            if (minH > 0) data.cell.styles.minCellHeight = minH;
           }
         },
         didDrawCell: (data) => {
           if (data.section === 'body' && data.column.index === 5) {
             const item = lapRhk[data.row.index];
-            if (item?.Foto_Base64_Atau_URL?.startsWith('data:image/')) {
-              addImageFitBox(
+            const photos = getRealisasiPhotos(item);
+            if (photos.length) {
+              drawMultiPhotosInCell(
                 doc,
-                item.Foto_Base64_Atau_URL,
-                data.cell.x + 1.5,
-                data.cell.y + 1.5,
-                data.cell.width - 3,
-                data.cell.height - 3,
+                photos,
+                data.cell.x,
+                data.cell.y,
+                data.cell.width,
+                data.cell.height,
               );
             }
           }

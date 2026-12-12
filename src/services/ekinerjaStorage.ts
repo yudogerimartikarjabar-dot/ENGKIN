@@ -10,7 +10,11 @@ import {
   UserProfile,
 } from '../types/ekinerja';
 import { INITIAL_EKINERJA_DB } from '../utils/seedData';
-import { mergeImportedRhkList } from '../utils/ekinerjaLogic';
+import {
+  buildRealisasiPhotoFields,
+  getRealisasiPhotos,
+  mergeImportedRhkList,
+} from '../utils/ekinerjaLogic';
 
 const DB_STORAGE_KEY = 'ekinerja_digital_saas_db_v3';
 const LEGACY_DB_STORAGE_KEY = 'ekinerja_digital_personal_db_v2';
@@ -98,10 +102,15 @@ export function normalizeDatabase(raw?: Partial<EkinerjaDatabase> | null): Ekine
         : base.users,
     rhk: Array.isArray(raw.rhk) ? dedupeById(raw.rhk, (r) => r.ID_RHK) : base.rhk,
     realisasi: Array.isArray(raw.realisasi)
-      ? dedupeById(raw.realisasi, (l) => l.ID_Laporan).map((item, idx) => ({
-          ...item,
-          Urutan: item.Urutan ?? idx + 1,
-        }))
+      ? dedupeById(raw.realisasi, (l) => l.ID_Laporan).map((item, idx) => {
+          const photos = getRealisasiPhotos(item);
+          return {
+            ...item,
+            Foto_Base64_Atau_URL: photos[0] || item.Foto_Base64_Atau_URL || '',
+            Foto_List: photos,
+            Urutan: item.Urutan ?? idx + 1,
+          };
+        })
       : base.realisasi,
     attachments: Array.isArray(raw.attachments)
       ? dedupeById(raw.attachments, (a) => a.ID_Lampiran)
@@ -386,8 +395,10 @@ export function addRealisasi(
     (max, item) => Math.max(max, Number(item.Urutan ?? 0)),
     db.realisasi.length,
   );
+  const photoFields = buildRealisasiPhotoFields(getRealisasiPhotos(payload));
   const record: RealisasiKinerja = {
     ...payload,
+    ...photoFields,
     ID_Laporan: `LAP-${Date.now().toString().slice(-6)}`,
     Status_Verifikasi: 'Selesai',
     Catatan_Penilai: '',
@@ -399,14 +410,55 @@ export function addRealisasi(
   return db;
 }
 
+export function addRealisasiBatch(
+  payloads: Omit<RealisasiKinerja, 'ID_Laporan' | 'Status_Verifikasi' | 'Catatan_Penilai'>[],
+): { db: EkinerjaDatabase; addedCount: number } {
+  const db = loadDatabase();
+  if (!payloads.length) return { db, addedCount: 0 };
+
+  let nextOrder = db.realisasi.reduce(
+    (max, item) => Math.max(max, Number(item.Urutan ?? 0)),
+    db.realisasi.length,
+  );
+  const seed = Date.now().toString().slice(-7);
+  const nowIso = new Date().toISOString();
+
+  const records: RealisasiKinerja[] = payloads.map((payload, idx) => {
+    nextOrder += 1;
+    const photoFields = buildRealisasiPhotoFields(getRealisasiPhotos(payload));
+    return {
+      ...payload,
+      ...photoFields,
+      ID_Laporan: `LAP-${seed}-${idx + 1}`,
+      Status_Verifikasi: 'Selesai',
+      Catatan_Penilai: '',
+      Urutan: payload.Urutan ?? nextOrder,
+      Created_At: payload.Created_At || nowIso,
+    };
+  });
+
+  db.realisasi = [...db.realisasi, ...records];
+  saveDatabase(db);
+  return { db, addedCount: records.length };
+}
+
 export function updateRealisasi(
   idLaporan: string,
   patch: Partial<RealisasiKinerja>,
 ): EkinerjaDatabase {
   const db = loadDatabase();
-  db.realisasi = db.realisasi.map((item) =>
-    item.ID_Laporan === idLaporan ? { ...item, ...patch, ID_Laporan: idLaporan } : item,
-  );
+  db.realisasi = db.realisasi.map((item) => {
+    if (item.ID_Laporan !== idLaporan) return item;
+    const merged = { ...item, ...patch, ID_Laporan: idLaporan };
+    const photoFields =
+      patch.Foto_List !== undefined || patch.Foto_Base64_Atau_URL !== undefined
+        ? buildRealisasiPhotoFields(getRealisasiPhotos(merged))
+        : {};
+    return {
+      ...merged,
+      ...photoFields,
+    };
+  });
   saveDatabase(db);
   return db;
 }

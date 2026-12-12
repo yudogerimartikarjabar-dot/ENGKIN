@@ -30,6 +30,7 @@ import {
   addAttachment,
   addFinalizedReport,
   addRealisasi,
+  addRealisasiBatch,
   attachExcelToRhk,
   getAuthHeaders,
   getAuthToken,
@@ -173,6 +174,7 @@ export default function App() {
   const [prefillDraft, setPrefillDraft] = useState<SelectedRecommendationPayload | null>(null);
   const [editingRealisasi, setEditingRealisasi] = useState<RealisasiKinerja | null>(null);
   const [editReturnTab, setEditReturnTab] = useState<AppTab>('dashboard');
+  const [inputInitialMode, setInputInitialMode] = useState<'single' | 'bulk'>('single');
 
   const currentUser =
     (authUser && db.users.find((u) => u.ID_User === authUser.ID_User)) || authUser;
@@ -475,6 +477,16 @@ export default function App() {
     payload: Omit<RealisasiKinerja, 'ID_Laporan' | 'Status_Verifikasi' | 'Catatan_Penilai'>,
   ) => {
     setDb(addRealisasi(payload));
+    setInputInitialMode('single');
+    setActiveTab(canAccessMenu(currentUser, 'dashboard') ? 'dashboard' : getFirstAllowedTab(currentUser));
+  };
+
+  const handleSaveRealisasiBatch = (
+    payloads: Omit<RealisasiKinerja, 'ID_Laporan' | 'Status_Verifikasi' | 'Catatan_Penilai'>[],
+  ) => {
+    const { db: nextDb } = addRealisasiBatch(payloads);
+    setDb(nextDb);
+    setInputInitialMode('single');
     setActiveTab(canAccessMenu(currentUser, 'dashboard') ? 'dashboard' : getFirstAllowedTab(currentUser));
   };
 
@@ -487,6 +499,7 @@ export default function App() {
       showToast('Menu Input Kinerja belum diaktifkan untuk akun Anda.', true);
       return;
     }
+    setInputInitialMode('single');
     setEditReturnTab(activeTab === 'laporan' ? 'laporan' : 'dashboard');
     setEditingRealisasi(item);
     setActiveTab('input');
@@ -713,7 +726,12 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setActiveTab(item.id)}
+                onClick={() => {
+                  if (item.id === 'input') {
+                    setInputInitialMode('single');
+                  }
+                  setActiveTab(item.id);
+                }}
                 className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition whitespace-nowrap cursor-pointer ${
                   isActive
                     ? 'bg-blue-900 text-white'
@@ -793,7 +811,15 @@ export default function App() {
               currentUser={currentUser}
               rhkList={db.rhk}
               realisasiList={db.realisasi}
-              onSwitchTab={setActiveTab}
+              onSwitchTab={(tab) => {
+                if (tab === 'input') setInputInitialMode('single');
+                setActiveTab(tab);
+              }}
+              onOpenBulkInput={() => {
+                setEditingRealisasi(null);
+                setInputInitialMode('bulk');
+                setActiveTab('input');
+              }}
               onRefresh={() => void handleRefresh()}
               onEditRealisasi={handleStartEditRealisasi}
               onDeleteRealisasi={handleDeleteRealisasi}
@@ -825,10 +851,12 @@ export default function App() {
               settings={userSettings}
               prefillDraft={prefillDraft}
               editingRealisasi={editingRealisasi}
+              initialMode={inputInitialMode}
               onConsumePrefill={() => setPrefillDraft(null)}
               onCancelEdit={handleCancelEditRealisasi}
               onSaveSettings={handleSaveUserSettings}
               onSaveRealisasi={handleSaveRealisasi}
+              onSaveRealisasiBatch={handleSaveRealisasiBatch}
               onUpdateRealisasi={handleUpdateRealisasiFromInput}
               onNotify={showToast}
             />
@@ -932,7 +960,12 @@ export default function App() {
             <button
               key={item.id}
               type="button"
-              onClick={() => setActiveTab(item.id)}
+              onClick={() => {
+                if (item.id === 'input') {
+                  setInputInitialMode('single');
+                }
+                setActiveTab(item.id);
+              }}
               className={`flex flex-col items-center justify-center gap-0.5 py-1 rounded-lg cursor-pointer transition ${
                 navItems.length > 6 ? 'min-w-[60px] flex-1' : ''
               } ${isActive ? 'text-blue-900 font-bold' : 'text-slate-500'}`}

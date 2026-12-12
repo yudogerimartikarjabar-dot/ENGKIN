@@ -55,6 +55,7 @@ export const SHIFT_DEFINITIONS: ShiftDefinition[] = [
   { id: 'Pagi', label: 'Pagi (07.00 - 15.30)', startTime: '07:00', endTime: '15:30' },
   { id: 'Siang', label: 'Siang (15.00 - 23.00)', startTime: '15:00', endTime: '23:00' },
   { id: 'Malam', label: 'Malam (23.00 - 07.00)', startTime: '23:00', endTime: '07:00' },
+  { id: 'Di Luar Shift', label: 'Di Luar Shift (Lembur / Jam Bebas)', startTime: '16:00', endTime: '18:00' },
 ];
 
 export function getShiftDefaultStartTime(shift: ShiftKerja): string {
@@ -481,7 +482,30 @@ export function getPaperDimensionsMm(
   };
 }
 
-export function buildFallbackNarrative(keyword: string, matchedRhk: MasterRHK | null): string {
+export type DescriptionStyle = 'singkat' | 'lengkap';
+
+export function buildBriefNarrative(
+  keyword: string,
+  matchedRhk?: MasterRHK | null,
+): string {
+  const cleanKeyword = String(keyword || '').trim() || 'kegiatan kedinasan';
+  const cleanAction = matchedRhk?.Rencana_Aksi
+    ? matchedRhk.Rencana_Aksi.trim().replace(/\.$/, '')
+    : '';
+  const suffix = cleanAction
+    ? ` (${cleanAction.charAt(0).toLowerCase()}${cleanAction.slice(1)})`
+    : '';
+  return `Melaksanakan ${cleanKeyword}${suffix} secara tertib, tepat waktu, dan terdokumentasi.`;
+}
+
+export function buildFallbackNarrative(
+  keyword: string,
+  matchedRhk: MasterRHK | null,
+  style: DescriptionStyle = 'lengkap',
+): string {
+  if (style === 'singkat') {
+    return buildBriefNarrative(keyword, matchedRhk);
+  }
   const cleanKeyword = String(keyword || '').trim() || 'kegiatan kedinasan';
   const aksiInfo =
     matchedRhk && matchedRhk.Rencana_Aksi
@@ -1932,6 +1956,253 @@ export function buildScopedUserBackupPayload(
     settings: getEffectiveUserSettings(targetUser, db.settings),
   };
 }
+
+export function getRealisasiPhotos(
+  item?: Pick<RealisasiKinerja, 'Foto_Base64_Atau_URL' | 'Foto_List'> | null,
+): string[] {
+  if (!item) return [];
+  const list: string[] = [];
+  const seen = new Set<string>();
+
+  if (Array.isArray(item.Foto_List)) {
+    for (const src of item.Foto_List) {
+      const clean = typeof src === 'string' ? src.trim() : '';
+      if (clean && !seen.has(clean)) {
+        seen.add(clean);
+        list.push(clean);
+      }
+    }
+  }
+
+  const single =
+    typeof item.Foto_Base64_Atau_URL === 'string' ? item.Foto_Base64_Atau_URL.trim() : '';
+  if (single && !seen.has(single)) {
+    seen.add(single);
+    if (list.length === 0) {
+      list.push(single);
+    } else {
+      list.unshift(single);
+    }
+  }
+
+  return list;
+}
+
+export function buildRealisasiPhotoFields(photos: string[]): {
+  Foto_Base64_Atau_URL: string;
+  Foto_List: string[];
+} {
+  const cleanList: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of photos || []) {
+    const clean = typeof raw === 'string' ? raw.trim() : '';
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      cleanList.push(clean);
+    }
+  }
+  return {
+    Foto_Base64_Atau_URL: cleanList[0] || '',
+    Foto_List: cleanList,
+  };
+}
+
+export type BulkDateScope = 'today' | 'single' | 'range' | 'month' | 'custom_dates';
+export type BulkScheduleMode = 'shift' | 'outside_shift';
+
+export interface BulkActivityDraft {
+  id: string;
+  rhkId: string;
+  judul: string;
+  deskripsiStyle: DescriptionStyle;
+  deskripsi: string;
+  startTime: string;
+  durationMinutes: number;
+  kuantitas: number;
+  linkBukti: string;
+  photos: string[];
+}
+
+function isValidIsoDate(iso: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return false;
+  const [y, m, d] = iso.split('-').map((n) => parseInt(n, 10));
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return (
+    dt.getUTCFullYear() === y &&
+    dt.getUTCMonth() === m - 1 &&
+    dt.getUTCDate() === d
+  );
+}
+
+export function expandBulkTargetDates(params: {
+  scope: BulkDateScope;
+  todayIso?: string;
+  singleDate?: string;
+  startDate?: string;
+  endDate?: string;
+  monthYear?: string; // YYYY-MM
+  customDates?: string[];
+  includeWeekends?: boolean;
+}): string[] {
+  const includeWeekends = params.includeWeekends ?? true;
+  const today = params.todayIso && isValidIsoDate(params.todayIso)
+    ? params.todayIso
+    : new Date().toISOString().slice(0, 10);
+
+  const filterWeekend = (iso: string): boolean => {
+    if (includeWeekends) return true;
+    const [y, m, d] = iso.split('-').map((n) => parseInt(n, 10));
+    const day = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+    return day !== 0 && day !== 6;
+  };
+
+  if (params.scope === 'today') {
+    return [today];
+  }
+
+  if (params.scope === 'single') {
+    const target = String(params.singleDate || '').trim();
+    return isValidIsoDate(target) ? [target] : [];
+  }
+
+  if (params.scope === 'custom_dates') {
+    const unique = Array.from(
+      new Set((params.customDates || []).map((d) => String(d || '').trim()).filter(isValidIsoDate)),
+    ).sort();
+    return unique;
+  }
+
+  if (params.scope === 'month') {
+    const my = String(params.monthYear || '').trim();
+    const match = my.match(/^(\d{4})-(\d{2})$/);
+    if (!match) return [];
+    const year = parseInt(match[1], 10);
+    const month = parseInt(match[2], 10);
+    if (month < 1 || month > 12) return [];
+    const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    const results: string[] = [];
+    for (let day = 1; day <= daysInMonth; day += 1) {
+      const iso = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+      if (filterWeekend(iso)) results.push(iso);
+    }
+    return results;
+  }
+
+  // scope === 'range'
+  const start = String(params.startDate || '').trim();
+  const end = String(params.endDate || '').trim();
+  if (!isValidIsoDate(start) || !isValidIsoDate(end)) return [];
+  const [sy, sm, sd] = start.split('-').map((n) => parseInt(n, 10));
+  const [ey, em, ed] = end.split('-').map((n) => parseInt(n, 10));
+  let curMs = Date.UTC(sy, sm - 1, sd);
+  const endMs = Date.UTC(ey, em - 1, ed);
+  if (curMs > endMs) return [];
+
+  const results: string[] = [];
+  const dayMs = 24 * 60 * 60 * 1000;
+  for (let count = 0; count < 366 && curMs <= endMs; count += 1) {
+    const iso = new Date(curMs).toISOString().slice(0, 10);
+    if (filterWeekend(iso)) results.push(iso);
+    curMs += dayMs;
+  }
+  return results;
+}
+
+export function buildBulkRealisasiPayloads(params: {
+  userId: string;
+  dates: string[];
+  drafts: BulkActivityDraft[];
+  scheduleMode: BulkScheduleMode;
+  selectedShift: ShiftKerja;
+  rhkList: MasterRHK[];
+  existingRealisasi: RealisasiKinerja[];
+  autoSequencePerDate?: boolean;
+}): Omit<RealisasiKinerja, 'ID_Laporan' | 'Status_Verifikasi' | 'Catatan_Penilai'>[] {
+  const {
+    userId,
+    dates,
+    drafts,
+    scheduleMode,
+    selectedShift,
+    rhkList,
+    existingRealisasi,
+    autoSequencePerDate = true,
+  } = params;
+
+  const cleanDates = Array.from(new Set(dates.filter(isValidIsoDate))).sort();
+  const validDrafts = drafts.filter((d) => String(d.judul || '').trim().length > 0 && d.rhkId);
+  if (!cleanDates.length || !validDrafts.length) return [];
+
+  const results: Omit<RealisasiKinerja, 'ID_Laporan' | 'Status_Verifikasi' | 'Catatan_Penilai'>[] = [];
+  const workingRealisasi = [...existingRealisasi];
+
+  for (const dateIso of cleanDates) {
+    let cursorStart: string | null = null;
+    if (autoSequencePerDate) {
+      if (scheduleMode === 'shift' && selectedShift !== 'Di Luar Shift') {
+        const nextSched = resolveNextActivitySchedule({
+          realisasiList: workingRealisasi,
+          userId,
+          dateIso,
+          preferredShift: selectedShift,
+        });
+        cursorStart = nextSched.startTime;
+      } else {
+        cursorStart = validDrafts[0].startTime || '16:00';
+      }
+    }
+
+    for (const draft of validDrafts) {
+      const startTime = autoSequencePerDate && cursorStart
+        ? cursorStart
+        : draft.startTime || getShiftDefaultStartTime(selectedShift);
+      const durationMinutes = Math.max(5, Math.min(720, Math.round(Number(draft.durationMinutes) || 60)));
+      const jamRange = formatTimeRangeDot(startTime, durationMinutes);
+      const effectiveShift: ShiftKerja =
+        scheduleMode === 'outside_shift' || selectedShift === 'Di Luar Shift'
+          ? 'Di Luar Shift'
+          : selectedShift;
+
+      const matchedRhk =
+        rhkList.find((r) => r.ID_RHK === draft.rhkId) || matchBestRhk(draft.judul, rhkList);
+      const cleanTitle = draft.judul.trim();
+      const cleanDesc =
+        String(draft.deskripsi || '').trim() ||
+        buildFallbackNarrative(cleanTitle, matchedRhk, draft.deskripsiStyle || 'lengkap');
+      const photoFields = buildRealisasiPhotoFields(draft.photos || []);
+
+      const entry: Omit<RealisasiKinerja, 'ID_Laporan' | 'Status_Verifikasi' | 'Catatan_Penilai'> = {
+        ID_User: userId,
+        ID_RHK: draft.rhkId,
+        Tanggal: dateIso,
+        Jam_Kegiatan: jamRange,
+        Shift_Kerja: effectiveShift,
+        Judul_Kegiatan: cleanTitle,
+        Deskripsi_AI: cleanDesc,
+        Kuantitas_Realisasi: Math.max(1, Math.round(Number(draft.kuantitas) || 1)),
+        Link_Bukti: String(draft.linkBukti || '').trim(),
+        Foto_Base64_Atau_URL: photoFields.Foto_Base64_Atau_URL,
+        Foto_List: photoFields.Foto_List,
+      };
+
+      results.push(entry);
+
+      if (autoSequencePerDate) {
+        cursorStart = computeEndTime(startTime, durationMinutes);
+      }
+
+      workingRealisasi.push({
+        ...entry,
+        ID_Laporan: `TMP-${results.length}`,
+        Status_Verifikasi: 'Selesai',
+        Catatan_Penilai: '',
+      });
+    }
+  }
+
+  return results;
+}
+
 
 
 

@@ -1,6 +1,6 @@
 export type UserRole = 'Admin' | 'Pegawai';
 
-export type ShiftKerja = 'Pagi' | 'Siang' | 'Malam';
+export type ShiftKerja = 'Pagi' | 'Siang' | 'Malam' | 'Di Luar Shift';
 
 export type JenisRhk = 'Utama' | 'Tambahan';
 
@@ -145,6 +145,7 @@ export interface RealisasiKinerja {
   Kuantitas_Realisasi: number;
   Link_Bukti: string;
   Foto_Base64_Atau_URL: string;
+  Foto_List?: string[];
   Status_Verifikasi: StatusVerifikasi;
   Catatan_Penilai: string;
   Jam_Kegiatan: string;

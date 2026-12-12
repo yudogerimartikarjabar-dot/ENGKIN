@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS public.ekinerja_realisasi (
   kuantitas_realisasi INTEGER NOT NULL DEFAULT 1,
   link_bukti TEXT NOT NULL DEFAULT '',
   foto_base64_atau_url TEXT NOT NULL DEFAULT '',
+  foto_list JSONB NOT NULL DEFAULT '[]'::jsonb,
   status_verifikasi TEXT NOT NULL DEFAULT 'Selesai',
   jam_kegiatan TEXT NOT NULL DEFAULT '',
   shift_kerja TEXT NOT NULL DEFAULT 'Pagi',
@@ -162,6 +163,7 @@ ALTER TABLE public.ekinerja_users
   ADD COLUMN IF NOT EXISTS user_settings JSONB NOT NULL DEFAULT '{}'::jsonb;
 
 ALTER TABLE public.ekinerja_realisasi
+  ADD COLUMN IF NOT EXISTS foto_list JSONB NOT NULL DEFAULT '[]'::jsonb,
   ADD COLUMN IF NOT EXISTS jam_kegiatan TEXT NOT NULL DEFAULT '',
   ADD COLUMN IF NOT EXISTS shift_kerja TEXT NOT NULL DEFAULT 'Pagi',
   ADD COLUMN IF NOT EXISTS urutan INTEGER NOT NULL DEFAULT 1;

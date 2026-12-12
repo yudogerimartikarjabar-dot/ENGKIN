@@ -20,8 +20,10 @@ import type {
 import { INITIAL_EKINERJA_DB } from '../utils/seedData.ts';
 import {
   buildMergedSettingsDriveLinks,
+  buildRealisasiPhotoFields,
   classifySupabaseSchemaColumnError,
   classifySupabaseWriteProbeError,
+  getRealisasiPhotos,
   maskSupabaseHost,
   prepareSupabaseUserRows,
   sanitizeAllowedMenus,
@@ -167,11 +169,69 @@ interface DbRealisasiRow {
   kuantitas_realisasi: number;
   link_bukti: string;
   foto_base64_atau_url: string;
+  foto_list?: string[] | string | null;
   status_verifikasi: string;
   jam_kegiatan: string;
   shift_kerja: ShiftKerja;
   urutan?: number;
   created_at?: string;
+}
+
+function parseJsonFotoList(raw: unknown, fallbackSingle?: string): string[] {
+  const arr: string[] = [];
+  if (Array.isArray(raw)) {
+    for (const v of raw) {
+      if (typeof v === 'string' && v.trim()) arr.push(v.trim());
+    }
+  } else if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        for (const v of parsed) {
+          if (typeof v === 'string' && v.trim()) arr.push(v.trim());
+        }
+      }
+    } catch {
+      // ignore invalid JSON
+    }
+  }
+  return getRealisasiPhotos({
+    Foto_Base64_Atau_URL: fallbackSingle || '',
+    Foto_List: arr,
+  });
+}
+
+async function upsertRealisasiRowsSafe(
+  client: SupabaseClient,
+  rows: Array<{
+    id_laporan: string;
+    id_user: string;
+    id_rhk: string;
+    tanggal: string;
+    judul_kegiatan: string;
+    deskripsi_ai: string;
+    kuantitas_realisasi: number;
+    link_bukti: string;
+    foto_base64_atau_url: string;
+    foto_list: string[];
+    status_verifikasi: string;
+    jam_kegiatan: string;
+    shift_kerja: ShiftKerja;
+    urutan: number;
+  }>,
+) {
+  if (!rows.length) return null;
+  const { error } = await client.from('ekinerja_realisasi').upsert(rows);
+  if (error && classifySupabaseSchemaColumnError(error.code, error.message)) {
+    console.warn(
+      'Supabase ekinerja_realisasi belum memiliki kolom foto_list. Jalankan skrip SQL terbaru:',
+      error.message,
+    );
+    const coreRows = rows.map(({ foto_list: _fl, ...rest }) => rest);
+    const fallback = await client.from('ekinerja_realisasi').upsert(coreRows);
+    return fallback.error;
+  }
+  return error;
 }
 
 interface DbAttachmentRow {
@@ -405,22 +465,27 @@ export async function seedSupabaseDatabase(client: SupabaseClient): Promise<Ekin
   }
 
   if (seed.realisasi.length) {
-    const { error: lErr } = await client.from('ekinerja_realisasi').upsert(
-      seed.realisasi.map((l) => ({
-        id_laporan: l.ID_Laporan,
-        id_user: l.ID_User,
-        id_rhk: l.ID_RHK,
-        tanggal: l.Tanggal,
-        judul_kegiatan: l.Judul_Kegiatan,
-        deskripsi_ai: l.Deskripsi_AI,
-        kuantitas_realisasi: l.Kuantitas_Realisasi,
-        link_bukti: l.Link_Bukti || '',
-        foto_base64_atau_url: l.Foto_Base64_Atau_URL || '',
-        status_verifikasi: l.Status_Verifikasi,
-        jam_kegiatan: l.Jam_Kegiatan || '',
-        shift_kerja: l.Shift_Kerja,
-        urutan: l.Urutan ?? 1,
-      })),
+    const lErr = await upsertRealisasiRowsSafe(
+      client,
+      seed.realisasi.map((l) => {
+        const pf = buildRealisasiPhotoFields(getRealisasiPhotos(l));
+        return {
+          id_laporan: l.ID_Laporan,
+          id_user: l.ID_User,
+          id_rhk: l.ID_RHK,
+          tanggal: l.Tanggal,
+          judul_kegiatan: l.Judul_Kegiatan,
+          deskripsi_ai: l.Deskripsi_AI,
+          kuantitas_realisasi: l.Kuantitas_Realisasi,
+          link_bukti: l.Link_Bukti || '',
+          foto_base64_atau_url: pf.Foto_Base64_Atau_URL,
+          foto_list: pf.Foto_List,
+          status_verifikasi: l.Status_Verifikasi,
+          jam_kegiatan: l.Jam_Kegiatan || '',
+          shift_kerja: l.Shift_Kerja,
+          urutan: l.Urutan ?? 1,
+        };
+      }),
     );
     if (lErr) throw new Error('Gagal menyimpan data realisasi awal ke Supabase.', { cause: lErr });
   }
@@ -541,23 +606,27 @@ export async function fetchSupabaseDatabase(): Promise<EkinerjaDatabase | null> 
     Analisis_Excel_JSON: r.analisis_excel_json || '',
   }));
 
-  const realisasi: RealisasiKinerja[] = ((realisasiRes.data || []) as DbRealisasiRow[]).map((l) => ({
-    ID_Laporan: l.id_laporan,
-    ID_User: l.id_user,
-    ID_RHK: l.id_rhk,
-    Tanggal: l.tanggal,
-    Judul_Kegiatan: l.judul_kegiatan,
-    Deskripsi_AI: l.deskripsi_ai,
-    Kuantitas_Realisasi: Number(l.kuantitas_realisasi || 1),
-    Link_Bukti: l.link_bukti || '',
-    Foto_Base64_Atau_URL: l.foto_base64_atau_url || '',
-    Status_Verifikasi: 'Selesai',
-    Catatan_Penilai: '',
-    Jam_Kegiatan: l.jam_kegiatan || '',
-    Shift_Kerja: l.shift_kerja || 'Pagi',
-    Urutan: l.urutan ?? 1,
-    Created_At: l.created_at,
-  }));
+  const realisasi: RealisasiKinerja[] = ((realisasiRes.data || []) as DbRealisasiRow[]).map((l) => {
+    const photos = parseJsonFotoList(l.foto_list, l.foto_base64_atau_url);
+    return {
+      ID_Laporan: l.id_laporan,
+      ID_User: l.id_user,
+      ID_RHK: l.id_rhk,
+      Tanggal: l.tanggal,
+      Judul_Kegiatan: l.judul_kegiatan,
+      Deskripsi_AI: l.deskripsi_ai,
+      Kuantitas_Realisasi: Number(l.kuantitas_realisasi || 1),
+      Link_Bukti: l.link_bukti || '',
+      Foto_Base64_Atau_URL: photos[0] || l.foto_base64_atau_url || '',
+      Foto_List: photos,
+      Status_Verifikasi: 'Selesai',
+      Catatan_Penilai: '',
+      Jam_Kegiatan: l.jam_kegiatan || '',
+      Shift_Kerja: l.shift_kerja || 'Pagi',
+      Urutan: l.urutan ?? 1,
+      Created_At: l.created_at,
+    };
+  });
 
   const attachments: AnalyzedAttachment[] = ((attachRes.data || []) as DbAttachmentRow[]).map(
     (a) => ({
@@ -760,24 +829,28 @@ export async function syncFullDatabaseToSupabase(db: EkinerjaDatabase): Promise<
 
     const realisasiRows = db.realisasi
       .filter((l) => Boolean(l?.ID_Laporan) && validRhkIds.has(l.ID_RHK))
-      .map((l) => ({
-        id_laporan: l.ID_Laporan,
-        id_user: resolveUserId(l.ID_User),
-        id_rhk: l.ID_RHK,
-        tanggal: l.Tanggal || new Date().toISOString().slice(0, 10),
-        judul_kegiatan: l.Judul_Kegiatan || 'Kegiatan Harian',
-        deskripsi_ai: l.Deskripsi_AI || '',
-        kuantitas_realisasi: Number(l.Kuantitas_Realisasi) || 1,
-        link_bukti: l.Link_Bukti || '',
-        foto_base64_atau_url: l.Foto_Base64_Atau_URL || '',
-        status_verifikasi: l.Status_Verifikasi || 'Selesai',
-        jam_kegiatan: l.Jam_Kegiatan || '',
-        shift_kerja: l.Shift_Kerja || 'Pagi',
-        urutan: Number(l.Urutan ?? 1) || 1,
-      }));
+      .map((l) => {
+        const pf = buildRealisasiPhotoFields(getRealisasiPhotos(l));
+        return {
+          id_laporan: l.ID_Laporan,
+          id_user: resolveUserId(l.ID_User),
+          id_rhk: l.ID_RHK,
+          tanggal: l.Tanggal || new Date().toISOString().slice(0, 10),
+          judul_kegiatan: l.Judul_Kegiatan || 'Kegiatan Harian',
+          deskripsi_ai: l.Deskripsi_AI || '',
+          kuantitas_realisasi: Number(l.Kuantitas_Realisasi) || 1,
+          link_bukti: l.Link_Bukti || '',
+          foto_base64_atau_url: pf.Foto_Base64_Atau_URL,
+          foto_list: pf.Foto_List,
+          status_verifikasi: l.Status_Verifikasi || 'Selesai',
+          jam_kegiatan: l.Jam_Kegiatan || '',
+          shift_kerja: l.Shift_Kerja || 'Pagi',
+          urutan: Number(l.Urutan ?? 1) || 1,
+        };
+      });
 
     if (realisasiRows.length) {
-      const { error: lUpErr } = await client.from('ekinerja_realisasi').upsert(realisasiRows);
+      const lUpErr = await upsertRealisasiRowsSafe(client, realisasiRows);
       if (lUpErr) throw new Error('Gagal menyinkronkan realisasi ke Supabase.', { cause: lUpErr });
     }
 
@@ -1134,24 +1207,29 @@ export async function syncScopedUserDataToSupabase(
 
     const ownLap = db.realisasi.filter((l) => l.ID_User === idUser);
     if (ownLap.length) {
-      const { error } = await client.from('ekinerja_realisasi').upsert(
-        ownLap.map((l) => ({
-          id_laporan: l.ID_Laporan,
-          id_user: idUser,
-          id_rhk: l.ID_RHK,
-          tanggal: l.Tanggal,
-          judul_kegiatan: l.Judul_Kegiatan,
-          deskripsi_ai: l.Deskripsi_AI,
-          kuantitas_realisasi: l.Kuantitas_Realisasi,
-          link_bukti: l.Link_Bukti || '',
-          foto_base64_atau_url: l.Foto_Base64_Atau_URL || '',
-          status_verifikasi: l.Status_Verifikasi,
-          jam_kegiatan: l.Jam_Kegiatan || '',
-          shift_kerja: l.Shift_Kerja,
-          urutan: l.Urutan ?? 1,
-        })),
+      const lErr = await upsertRealisasiRowsSafe(
+        client,
+        ownLap.map((l) => {
+          const pf = buildRealisasiPhotoFields(getRealisasiPhotos(l));
+          return {
+            id_laporan: l.ID_Laporan,
+            id_user: idUser,
+            id_rhk: l.ID_RHK,
+            tanggal: l.Tanggal,
+            judul_kegiatan: l.Judul_Kegiatan,
+            deskripsi_ai: l.Deskripsi_AI,
+            kuantitas_realisasi: l.Kuantitas_Realisasi,
+            link_bukti: l.Link_Bukti || '',
+            foto_base64_atau_url: pf.Foto_Base64_Atau_URL,
+            foto_list: pf.Foto_List,
+            status_verifikasi: l.Status_Verifikasi,
+            jam_kegiatan: l.Jam_Kegiatan || '',
+            shift_kerja: l.Shift_Kerja,
+            urutan: l.Urutan ?? 1,
+          };
+        }),
       );
-      if (error) throw new Error('Gagal menyinkronkan realisasi ke Supabase.', { cause: error });
+      if (lErr) throw new Error('Gagal menyinkronkan realisasi ke Supabase.', { cause: lErr });
     }
 
     const existingLap = await client
@@ -1350,7 +1428,7 @@ export async function getSupabaseConnectionDiagnostics(): Promise<SupabaseDiagno
       writeAllowed = false;
     }
 
-    const [colSettingsProbe, colFinalProbe, colUsersProbe] = await Promise.all([
+    const [colSettingsProbe, colFinalProbe, colUsersProbe, colRealisasiProbe] = await Promise.all([
       client
         .from('ekinerja_settings')
         .select('geotag_label, google_drive_links, supabase_auto_sync')
@@ -1362,6 +1440,10 @@ export async function getSupabaseConnectionDiagnostics(): Promise<SupabaseDiagno
       client
         .from('ekinerja_users')
         .select('allowed_menus, google_drive_links, active_drive_id, user_settings')
+        .limit(1),
+      client
+        .from('ekinerja_realisasi')
+        .select('foto_list')
         .limit(1),
     ]);
     if (
@@ -1381,6 +1463,12 @@ export async function getSupabaseConnectionDiagnostics(): Promise<SupabaseDiagno
       classifySupabaseSchemaColumnError(colUsersProbe.error.code, colUsersProbe.error.message)
     ) {
       missingColumns.push('ekinerja_users (allowed_menus/google_drive_links/user_settings)');
+    }
+    if (
+      colRealisasiProbe.error &&
+      classifySupabaseSchemaColumnError(colRealisasiProbe.error.code, colRealisasiProbe.error.message)
+    ) {
+      missingColumns.push('ekinerja_realisasi (foto_list)');
     }
   }
 

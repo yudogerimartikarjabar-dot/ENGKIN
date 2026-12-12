@@ -18,6 +18,7 @@ import {
   canAccessMenu,
   computeRhkProgress,
   formatTanggalIndoShort,
+  getRealisasiPhotos,
   sortRealisasiSequentially,
 } from '../utils/ekinerjaLogic';
 import { MonthlyChart } from './MonthlyChart';
@@ -32,6 +33,7 @@ interface DashboardViewProps {
   rhkList: MasterRHK[];
   realisasiList: RealisasiKinerja[];
   onSwitchTab: (tab: AppTab) => void;
+  onOpenBulkInput?: () => void;
   onRefresh: () => void;
   onEditRealisasi: (item: RealisasiKinerja) => void;
   onDeleteRealisasi: (idLaporan: string) => void;
@@ -43,6 +45,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   rhkList,
   realisasiList,
   onSwitchTab,
+  onOpenBulkInput,
   onRefresh,
   onEditRealisasi,
   onDeleteRealisasi,
@@ -112,14 +115,27 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </button>
             )}
             {canInput && (
-              <button
-                type="button"
-                onClick={() => onSwitchTab('input')}
-                className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold px-4 py-2.5 rounded-xl transition flex items-center gap-2 whitespace-nowrap cursor-pointer"
-              >
-                <PlusCircle className="w-4 h-4" aria-hidden="true" />
-                <span>Catat Kegiatan</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => onSwitchTab('input')}
+                  className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold px-4 py-2.5 rounded-xl transition flex items-center gap-2 whitespace-nowrap cursor-pointer"
+                >
+                  <PlusCircle className="w-4 h-4" aria-hidden="true" />
+                  <span>Catat Kegiatan</span>
+                </button>
+                {onOpenBulkInput && (
+                  <button
+                    type="button"
+                    data-testid="btn-hero-input-masal"
+                    onClick={onOpenBulkInput}
+                    className="bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold px-4 py-2.5 rounded-xl transition flex items-center gap-2 whitespace-nowrap cursor-pointer"
+                  >
+                    <ClipboardList className="w-4 h-4" aria-hidden="true" />
+                    <span>Input Masal</span>
+                  </button>
+                )}
+              </>
             )}
             {canLaporan && (
               <button
@@ -307,8 +323,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     </div>
                   </div>
                   <p className="text-[11px] text-slate-500 mt-1 font-mono tabular-nums">
-                    {formatTanggalIndoShort(item.Tanggal)} · {item.Jam_Kegiatan || '-'} · Shift{' '}
-                    {item.Shift_Kerja} · Vol: {item.Kuantitas_Realisasi}
+                    {formatTanggalIndoShort(item.Tanggal)} · {item.Jam_Kegiatan || '-'} ·{' '}
+                    {item.Shift_Kerja === 'Di Luar Shift'
+                      ? 'Di Luar Shift'
+                      : `Shift ${item.Shift_Kerja}`}{' '}
+                    · Vol: {item.Kuantitas_Realisasi}
+                    {getRealisasiPhotos(item).length > 0
+                      ? ` · ${getRealisasiPhotos(item).length} Foto`
+                      : ''}
                   </p>
                 </div>
               ))}

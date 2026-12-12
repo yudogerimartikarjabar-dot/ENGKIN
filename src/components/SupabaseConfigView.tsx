@@ -623,7 +623,7 @@ export const SupabaseConfigView: React.FC<SupabaseConfigViewProps> = ({
                 Skrip SQL Skema Database Supabase (Diperbarui &amp; Aman Migrasi)
               </h3>
               <p className="text-xs text-slate-500">
-                Memuat 8 tabel lengkap (termasuk kolom isolasi Kop Surat &amp; pengaturan per user <code>user_settings</code>, Geotag Kamera, Multi-Link Google Drive, Billing/Invoice, dan klausa ALTER TABLE aman untuk database yang sudah ada).
+                Memuat 8 tabel lengkap (termasuk kolom dokumentasi multi-foto <code>foto_list</code>, isolasi Kop Surat &amp; pengaturan per user <code>user_settings</code>, Geotag Kamera, Multi-Link Google Drive, Billing/Invoice, dan klausa ALTER TABLE aman untuk database yang sudah ada).
               </p>
             </div>
           </div>

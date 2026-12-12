@@ -40,6 +40,7 @@ import {
   formatTanggalIndoShort,
   getEffectiveUserDriveLinks,
   getPaperDimensionsMm,
+  getRealisasiPhotos,
   sortRealisasiSequentially,
 } from '../utils/ekinerjaLogic';
 import {
@@ -724,6 +725,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
     showRhkColumn: boolean,
   ) => {
     const rhkIdx = myRhk.findIndex((r) => r.ID_RHK === l.ID_RHK);
+    const photos = getRealisasiPhotos(l);
     return (
       <tr key={l.ID_Laporan} className="break-inside-avoid">
         <td className="border border-slate-900 p-2 text-center align-middle font-mono tabular-nums">
@@ -770,6 +772,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
               <option value="Pagi">Pagi</option>
               <option value="Siang">Siang</option>
               <option value="Malam">Malam</option>
+              <option value="Di Luar Shift">Di Luar Shift</option>
             </select>
           ) : (
             l.Shift_Kerja
@@ -803,13 +806,27 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
           )}
         </td>
         <td className="border border-slate-900 p-2 text-center align-middle">
-          {l.Foto_Base64_Atau_URL ? (
-            <img
-              src={l.Foto_Base64_Atau_URL}
-              alt={`Dokumentasi ${l.Judul_Kegiatan}`}
-              referrerPolicy="no-referrer"
-              className="w-44 max-h-40 object-contain bg-slate-50 mx-auto border border-slate-300"
-            />
+          {photos.length ? (
+            <div
+              data-testid={`report-photos-${l.ID_Laporan}`}
+              className={
+                photos.length > 2
+                  ? 'grid grid-cols-2 gap-1.5 items-center justify-items-center'
+                  : 'flex flex-col items-center gap-1.5'
+              }
+            >
+              {photos.map((src, pIdx) => (
+                <img
+                  key={`${l.ID_Laporan}-photo-${pIdx}`}
+                  src={src}
+                  alt={`Dokumentasi ${l.Judul_Kegiatan} (${pIdx + 1})`}
+                  referrerPolicy="no-referrer"
+                  className={`${
+                    photos.length > 2 ? 'w-20 max-h-24' : 'w-44 max-h-36'
+                  } object-contain bg-slate-50 mx-auto border border-slate-300`}
+                />
+              ))}
+            </div>
           ) : (
             <span className="text-[11px] text-slate-400 italic">Tidak ada foto</span>
           )}

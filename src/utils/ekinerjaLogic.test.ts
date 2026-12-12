@@ -5,6 +5,8 @@ import {
   aggregateMonthlyCounts,
   analyzeTabularRows,
   analyzeUnrealizedRhks,
+  buildBriefNarrative,
+  buildBulkRealisasiPayloads,
   buildConsolidatedRhkReport,
   buildDailyReportHistory,
   buildDatabaseSyncSummary,
@@ -12,6 +14,7 @@ import {
   buildFallbackNarrative,
   buildMergedSettingsDriveLinks,
   buildProgressiveCameraConstraints,
+  buildRealisasiPhotoFields,
   buildRhkExportRows,
   buildScopedUserBackupPayload,
   calculatePackageInvoicePricing,
@@ -24,6 +27,7 @@ import {
   computeEndTime,
   computeRhkProgress,
   determineShift,
+  expandBulkTargetDates,
   extractGoogleDriveFolderId,
   extractUserScopedSettings,
   formatFinalReportTitle,
@@ -37,6 +41,7 @@ import {
   getEffectiveUserSettings,
   getFirstAllowedTab,
   getPaperDimensionsMm,
+  getRealisasiPhotos,
   getShiftDefaultStartTime,
   isSessionIdleExpired,
   maskSupabaseHost,
@@ -1187,6 +1192,194 @@ test('buildScopedUserBackupPayload isolates a single user backup and schema.sql 
   assert.match(schemaText, /user_settings\s+JSONB\s+NOT NULL\s+DEFAULT/i);
   assert.match(schemaText, /ADD COLUMN IF NOT EXISTS user_settings JSONB/i);
 });
+
+test('buildBriefNarrative and buildFallbackNarrative support Deskripsi Singkat and Formal Lengkap styles', () => {
+  const brief = buildBriefNarrative('Apel pagi kedisiplinan siswa', sampleRhk[0]);
+  const full = buildFallbackNarrative('Apel pagi kedisiplinan siswa', sampleRhk[0], 'lengkap');
+  const briefFromFallback = buildFallbackNarrative('Apel pagi kedisiplinan siswa', sampleRhk[0], 'singkat');
+
+  assert.equal(brief, briefFromFallback);
+  assert.match(brief, /^Melaksanakan Apel pagi kedisiplinan siswa/);
+  assert.match(brief, /secara tertib, tepat waktu, dan terdokumentasi\.$/);
+  assert.ok(brief.length < full.length, 'Brief narrative should be shorter than full formal narrative');
+});
+
+test('getRealisasiPhotos and buildRealisasiPhotoFields deduplicate and preserve multi-photo lists', () => {
+  const fields = buildRealisasiPhotoFields([
+    'data:image/jpeg;base64,FOTO_1',
+    'data:image/jpeg;base64,FOTO_2',
+    'data:image/jpeg;base64,FOTO_1',
+    '   ',
+    'data:image/jpeg;base64,FOTO_3',
+  ]);
+  assert.equal(fields.Foto_Base64_Atau_URL, 'data:image/jpeg;base64,FOTO_1');
+  assert.deepEqual(fields.Foto_List, [
+    'data:image/jpeg;base64,FOTO_1',
+    'data:image/jpeg;base64,FOTO_2',
+    'data:image/jpeg;base64,FOTO_3',
+  ]);
+
+  // Backward compatibility when Foto_List is empty or omitted on legacy rows
+  assert.deepEqual(
+    getRealisasiPhotos({
+      Foto_Base64_Atau_URL: 'data:image/jpeg;base64,LEGACY',
+    }),
+    ['data:image/jpeg;base64,LEGACY'],
+  );
+
+  // Combines primary and list without duplicates
+  assert.deepEqual(
+    getRealisasiPhotos({
+      Foto_Base64_Atau_URL: 'data:image/jpeg;base64,FOTO_1',
+      Foto_List: ['data:image/jpeg;base64,FOTO_1', 'data:image/jpeg;base64,FOTO_2'],
+    }),
+    ['data:image/jpeg;base64,FOTO_1', 'data:image/jpeg;base64,FOTO_2'],
+  );
+});
+
+test('expandBulkTargetDates supports today, past single date, custom dates, specific month, and future range', () => {
+  assert.deepEqual(
+    expandBulkTargetDates({ scope: 'today', todayIso: '2026-12-11' }),
+    ['2026-12-11'],
+  );
+
+  assert.deepEqual(
+    expandBulkTargetDates({ scope: 'single', singleDate: '2025-08-17' }),
+    ['2025-08-17'],
+  );
+
+  assert.deepEqual(
+    expandBulkTargetDates({
+      scope: 'custom_dates',
+      customDates: ['2026-12-20', '2025-11-05', '2026-12-20', 'invalid'],
+    }),
+    ['2025-11-05', '2026-12-20'],
+  );
+
+  // February 2026 has 28 days total and 20 weekdays
+  const febFull = expandBulkTargetDates({ scope: 'month', monthYear: '2026-02', includeWeekends: true });
+  const febWeekdays = expandBulkTargetDates({ scope: 'month', monthYear: '2026-02', includeWeekends: false });
+  assert.equal(febFull.length, 28);
+  assert.equal(febWeekdays.length, 20);
+  assert.equal(febWeekdays[0], '2026-02-02'); // Monday
+
+  // Future multi-day range excluding Saturday & Sunday
+  const futureRange = expandBulkTargetDates({
+    scope: 'range',
+    startDate: '2027-01-01', // Friday
+    endDate: '2027-01-05',   // Tuesday
+    includeWeekends: false,
+  });
+  assert.deepEqual(futureRange, ['2027-01-01', '2027-01-04', '2027-01-05']);
+});
+
+test('buildBulkRealisasiPayloads handles inside-shift chaining, Di Luar Shift hours, brief style, and multi-photo attachments', () => {
+  const existingOnDec11: RealisasiKinerja[] = [
+    {
+      ID_Laporan: 'LAP-EXIST',
+      ID_User: 'USR-002',
+      ID_RHK: 'RHK-001',
+      Tanggal: '2026-12-11',
+      Judul_Kegiatan: 'Apel Pagi',
+      Deskripsi_AI: 'Sudah ada',
+      Kuantitas_Realisasi: 1,
+      Link_Bukti: '',
+      Foto_Base64_Atau_URL: '',
+      Status_Verifikasi: 'Selesai',
+      Catatan_Penilai: '',
+      Jam_Kegiatan: '07.00 s/d 08.30',
+      Shift_Kerja: 'Pagi',
+    },
+  ];
+
+  const insideShiftPayloads = buildBulkRealisasiPayloads({
+    userId: 'USR-002',
+    dates: ['2026-12-11', '2026-12-12'],
+    drafts: [
+      {
+        id: 'D1',
+        rhkId: 'RHK-001',
+        judul: 'Pembinaan Kamar Asrama',
+        deskripsiStyle: 'singkat',
+        deskripsi: '',
+        startTime: '07:00',
+        durationMinutes: 60,
+        kuantitas: 1,
+        linkBukti: '',
+        photos: ['data:image/jpeg;base64,P1', 'data:image/jpeg;base64,P2'],
+      },
+      {
+        id: 'D2',
+        rhkId: 'RHK-002',
+        judul: 'Pemeriksaan Kesehatan UKS',
+        deskripsiStyle: 'lengkap',
+        deskripsi: '',
+        startTime: '08:00',
+        durationMinutes: 45,
+        kuantitas: 2,
+        linkBukti: '',
+        photos: [],
+      },
+    ],
+    scheduleMode: 'shift',
+    selectedShift: 'Pagi',
+    rhkList: sampleRhk,
+    existingRealisasi: existingOnDec11,
+    autoSequencePerDate: true,
+  });
+
+  assert.equal(insideShiftPayloads.length, 4);
+  // Dec 11 continues after 08:30
+  assert.equal(insideShiftPayloads[0].Jam_Kegiatan, '08.30 s/d 09.30');
+  assert.equal(insideShiftPayloads[0].Shift_Kerja, 'Pagi');
+  assert.deepEqual(insideShiftPayloads[0].Foto_List, [
+    'data:image/jpeg;base64,P1',
+    'data:image/jpeg;base64,P2',
+  ]);
+  assert.match(insideShiftPayloads[0].Deskripsi_AI, /secara tertib, tepat waktu, dan terdokumentasi\.$/);
+  assert.equal(insideShiftPayloads[1].Jam_Kegiatan, '09.30 s/d 10.15');
+  assert.match(insideShiftPayloads[1].Deskripsi_AI, /instrumen pertanggungjawaban administrasi kinerja\.$/);
+
+  // Dec 12 starts fresh at Pagi 07:00
+  assert.equal(insideShiftPayloads[2].Tanggal, '2026-12-12');
+  assert.equal(insideShiftPayloads[2].Jam_Kegiatan, '07.00 s/d 08.00');
+
+  // Outside shift keeps Di Luar Shift label and free hours
+  const outsideShiftPayloads = buildBulkRealisasiPayloads({
+    userId: 'USR-002',
+    dates: ['2026-12-11'],
+    drafts: [
+      {
+        id: 'D3',
+        rhkId: 'RHK-001',
+        judul: 'Lembur Pendampingan Malam',
+        deskripsiStyle: 'singkat',
+        deskripsi: '',
+        startTime: '19:30',
+        durationMinutes: 90,
+        kuantitas: 1,
+        linkBukti: '',
+        photos: ['data:image/jpeg;base64,LEMBUR_1', 'data:image/jpeg;base64,LEMBUR_2'],
+      },
+    ],
+    scheduleMode: 'outside_shift',
+    selectedShift: 'Di Luar Shift',
+    rhkList: sampleRhk,
+    existingRealisasi: existingOnDec11,
+    autoSequencePerDate: false,
+  });
+
+  assert.equal(outsideShiftPayloads.length, 1);
+  assert.equal(outsideShiftPayloads[0].Shift_Kerja, 'Di Luar Shift');
+  assert.equal(outsideShiftPayloads[0].Jam_Kegiatan, '19.30 s/d 21.00');
+  assert.equal(outsideShiftPayloads[0].Foto_List?.length, 2);
+
+  // Schema SQL check for foto_list column
+  const schemaText = fs.readFileSync(path.resolve(process.cwd(), 'supabase', 'schema.sql'), 'utf8');
+  assert.match(schemaText, /foto_list\s+JSONB\s+NOT NULL\s+DEFAULT/i);
+  assert.match(schemaText, /ADD COLUMN IF NOT EXISTS foto_list JSONB/i);
+});
+
 
 
 
