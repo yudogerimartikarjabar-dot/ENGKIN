@@ -4,6 +4,7 @@ import {
   Calendar,
   ClipboardList,
   Download,
+  Pencil,
   PlusCircle,
   RefreshCw,
   ShieldCheck,
@@ -14,6 +15,7 @@ import {
 import { AppTab, MasterRHK, RealisasiKinerja, UserProfile } from '../types/ekinerja';
 import {
   aggregateMonthlyCounts,
+  canAccessMenu,
   computeRhkProgress,
   formatTanggalIndoShort,
   sortRealisasiSequentially,
@@ -31,6 +33,7 @@ interface DashboardViewProps {
   realisasiList: RealisasiKinerja[];
   onSwitchTab: (tab: AppTab) => void;
   onRefresh: () => void;
+  onEditRealisasi: (item: RealisasiKinerja) => void;
   onDeleteRealisasi: (idLaporan: string) => void;
   onApplyRecommendation: (payload: SelectedRecommendationPayload) => void;
 }
@@ -41,9 +44,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   realisasiList,
   onSwitchTab,
   onRefresh,
+  onEditRealisasi,
   onDeleteRealisasi,
   onApplyRecommendation,
 }) => {
+  const canInput = canAccessMenu(currentUser, 'input');
+  const canLaporan = canAccessMenu(currentUser, 'laporan');
   const visibleRhk = rhkList.filter((r) => r.ID_User === currentUser.ID_User);
   const visibleLap = sortRealisasiSequentially(
     realisasiList.filter((l) => l.ID_User === currentUser.ID_User),
@@ -105,22 +111,26 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <span>Kelola Akun &amp; Sewa</span>
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => onSwitchTab('input')}
-              className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold px-4 py-2.5 rounded-xl transition flex items-center gap-2 whitespace-nowrap cursor-pointer"
-            >
-              <PlusCircle className="w-4 h-4" aria-hidden="true" />
-              <span>Catat Kegiatan</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onSwitchTab('laporan')}
-              className="bg-blue-700 hover:bg-blue-600 text-white text-xs font-bold px-4 py-2.5 rounded-xl transition flex items-center gap-2 whitespace-nowrap cursor-pointer"
-            >
-              <Download className="w-4 h-4" aria-hidden="true" />
-              <span>Unduh Laporan</span>
-            </button>
+            {canInput && (
+              <button
+                type="button"
+                onClick={() => onSwitchTab('input')}
+                className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold px-4 py-2.5 rounded-xl transition flex items-center gap-2 whitespace-nowrap cursor-pointer"
+              >
+                <PlusCircle className="w-4 h-4" aria-hidden="true" />
+                <span>Catat Kegiatan</span>
+              </button>
+            )}
+            {canLaporan && (
+              <button
+                type="button"
+                onClick={() => onSwitchTab('laporan')}
+                className="bg-blue-700 hover:bg-blue-600 text-white text-xs font-bold px-4 py-2.5 rounded-xl transition flex items-center gap-2 whitespace-nowrap cursor-pointer"
+              >
+                <Download className="w-4 h-4" aria-hidden="true" />
+                <span>Unduh Laporan</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onRefresh}
@@ -139,7 +149,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         realisasiList={realisasiList}
         selectedDate={monitorDate}
         onDateChange={setMonitorDate}
-        onQuickAddActivity={() => onSwitchTab('input')}
+        onQuickAddActivity={canInput ? () => onSwitchTab('input') : undefined}
       />
 
       {/* Unrealized RHK Notification & Sekolah Rakyat Keasramaan Recommendations */}
@@ -237,25 +247,29 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <h3 className="text-sm font-extrabold text-slate-900">Rekap Berurutan</h3>
               <p className="text-[11px] text-slate-500">Urutan kronologis pelaksanaan</p>
             </div>
-            <button
-              type="button"
-              onClick={() => onSwitchTab('laporan')}
-              className="text-xs font-bold text-blue-900 hover:underline cursor-pointer"
-            >
-              Lihat Laporan
-            </button>
+            {canLaporan && (
+              <button
+                type="button"
+                onClick={() => onSwitchTab('laporan')}
+                className="text-xs font-bold text-blue-900 hover:underline cursor-pointer"
+              >
+                Lihat Laporan
+              </button>
+            )}
           </div>
 
           {!sequentialItems.length ? (
             <div className="flex-1 flex flex-col items-center justify-center text-center py-8 px-4 rounded-xl bg-slate-50 border border-dashed border-slate-200">
               <p className="text-xs font-semibold text-slate-600">Belum ada kegiatan tercatat</p>
-              <button
-                type="button"
-                onClick={() => onSwitchTab('input')}
-                className="mt-3 text-xs font-bold text-blue-900 hover:underline cursor-pointer"
-              >
-                Catat Kegiatan Pertama
-              </button>
+              {canInput && (
+                <button
+                  type="button"
+                  onClick={() => onSwitchTab('input')}
+                  className="mt-3 text-xs font-bold text-blue-900 hover:underline cursor-pointer"
+                >
+                  Catat Kegiatan Pertama
+                </button>
+              )}
             </div>
           ) : (
             <div className="divide-y divide-slate-100 overflow-y-auto max-h-72 pr-1">
@@ -271,6 +285,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         <BadgeCheck className="w-3 h-3 text-emerald-600 shrink-0" aria-hidden="true" />
                         <span>{item.Status_Verifikasi}</span>
                       </span>
+                      {canInput && (
+                        <button
+                          type="button"
+                          data-testid={`btn-edit-realisasi-${item.ID_Laporan}`}
+                          onClick={() => onEditRealisasi(item)}
+                          aria-label={`Edit kegiatan ${item.Judul_Kegiatan}`}
+                          className="p-1 rounded-md text-slate-500 hover:text-blue-900 hover:bg-blue-50 transition cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => onDeleteRealisasi(item.ID_Laporan)}

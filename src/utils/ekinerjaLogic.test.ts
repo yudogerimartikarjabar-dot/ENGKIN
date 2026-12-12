@@ -8,10 +8,13 @@ import {
   buildConsolidatedRhkReport,
   buildDailyReportHistory,
   buildDatabaseSyncSummary,
+  buildEditableScheduleFromRealisasi,
   buildFallbackNarrative,
+  buildMergedSettingsDriveLinks,
   buildProgressiveCameraConstraints,
   buildRhkExportRows,
   calculatePackageInvoicePricing,
+  canAccessMenu,
   checkAccountSubscriptionStatus,
   classifySupabaseSchemaColumnError,
   classifySupabaseWriteProbeError,
@@ -20,6 +23,7 @@ import {
   computeEndTime,
   computeRhkProgress,
   determineShift,
+  extractGoogleDriveFolderId,
   formatFinalReportTitle,
   formatGeminiFriendlyError,
   formatPeriodeBulanTahun,
@@ -27,10 +31,13 @@ import {
   formatTanggalIndoShort,
   formatTimeRangeDot,
   generateInvoiceNumber,
+  getEffectiveUserDriveLinks,
+  getFirstAllowedTab,
   getPaperDimensionsMm,
   getShiftDefaultStartTime,
   maskSupabaseHost,
   matchBestRhk,
+  MENU_PERMISSION_OPTIONS,
   mergeImportedRhkList,
   normalizeGoogleDriveLink,
   parseBackupJsonSafely,
@@ -39,6 +46,7 @@ import {
   parseTimeAndDurationFromAi,
   prepareSupabaseUserRows,
   resolveNextActivitySchedule,
+  sanitizeAllowedMenus,
   sortRealisasiSequentially,
   summarizeUserBills,
   SUPABASE_RLS_FIX_SQL,
@@ -909,6 +917,110 @@ test('Vercel api/index handler preserves pre-parsed POST req.body for Express ro
   assert.equal(body.success, false);
   assert.match(body.message || '', /wajib diisi/i);
 });
+
+test('canAccessMenu and getFirstAllowedTab restrict Pegawai menus while Admin keeps full access', () => {
+  assert.ok(MENU_PERMISSION_OPTIONS.some((m) => m.key === 'drive_config'));
+
+  const restrictedPegawai = {
+    Role: 'Pegawai' as const,
+    Allowed_Menus: sanitizeAllowedMenus(['input', 'laporan']),
+  };
+  assert.equal(canAccessMenu(restrictedPegawai, 'input'), true);
+  assert.equal(canAccessMenu(restrictedPegawai, 'laporan'), true);
+  assert.equal(canAccessMenu(restrictedPegawai, 'dashboard'), false);
+  assert.equal(canAccessMenu(restrictedPegawai, 'drive_config'), false);
+  assert.equal(canAccessMenu(restrictedPegawai, 'admin'), false);
+  assert.equal(getFirstAllowedTab(restrictedPegawai), 'input');
+
+  const adminUser = { Role: 'Admin' as const, Allowed_Menus: [] };
+  assert.equal(canAccessMenu(adminUser, 'admin'), true);
+  assert.equal(canAccessMenu(adminUser, 'drive_config'), true);
+  assert.equal(canAccessMenu(adminUser, 'dashboard'), true);
+  assert.equal(getFirstAllowedTab(adminUser), 'admin');
+});
+
+test('getEffectiveUserDriveLinks and buildMergedSettingsDriveLinks isolate Drive links per user', () => {
+  const userA = {
+    ID_User: 'USR-002',
+    Role: 'Pegawai' as const,
+    Google_Drive_Links: [
+      {
+        id: 'DRV-TES',
+        label: 'TES',
+        folderUrl: 'https://drive.google.com/drive/folders/1MTi8U6ALxoviKjdncvMRNH_tes',
+        ownerUserId: 'USR-002',
+      },
+    ],
+    Active_Drive_Id: 'DRV-TES',
+  };
+
+  const userB = {
+    ID_User: 'USR-003',
+    Role: 'Pegawai' as const,
+  };
+
+  const sharedSettings = {
+    GOOGLE_DRIVE_LINKS: [
+      {
+        id: 'DRV-TES',
+        label: 'TES',
+        folderUrl: 'https://drive.google.com/drive/folders/1MTi8U6ALxoviKjdncvMRNH_tes',
+        ownerUserId: 'USR-002',
+      },
+    ],
+    ACTIVE_DRIVE_ID: 'DRV-TES',
+  };
+
+  const linksA = getEffectiveUserDriveLinks(userA, sharedSettings);
+  assert.equal(linksA.links.length, 1);
+  assert.equal(linksA.links[0].label, 'TES');
+
+  // User B must never see User A's Drive links
+  const linksB = getEffectiveUserDriveLinks(userB, sharedSettings);
+  assert.equal(linksB.links.length, 0);
+  assert.equal(linksB.activeDriveId, '');
+
+  // Saving User B's new Drive preserves User A's link in settings
+  const merged = buildMergedSettingsDriveLinks(
+    'USR-003',
+    [
+      {
+        id: 'DRV-B1',
+        label: 'Drive User B',
+        folderUrl: 'https://drive.google.com/drive/folders/folderUserB123',
+      },
+    ],
+    sharedSettings.GOOGLE_DRIVE_LINKS,
+    false,
+  );
+  assert.equal(merged.length, 2);
+  assert.ok(merged.some((d) => d.ownerUserId === 'USR-002' && d.label === 'TES'));
+  assert.ok(merged.some((d) => d.ownerUserId === 'USR-003' && d.label === 'Drive User B'));
+});
+
+test('extractGoogleDriveFolderId parses Drive folder URLs and rejects external domains', () => {
+  assert.equal(
+    extractGoogleDriveFolderId('https://drive.google.com/drive/folders/1MTi8U6ALxoviKjdncvMRNH_abc?usp=sharing'),
+    '1MTi8U6ALxoviKjdncvMRNH_abc',
+  );
+  assert.equal(
+    extractGoogleDriveFolderId('https://drive.google.com/open?id=1AbCdEfGhIjKlMnOp'),
+    '1AbCdEfGhIjKlMnOp',
+  );
+  assert.equal(extractGoogleDriveFolderId('https://drive.google.com/drive/my-drive'), 'root');
+  assert.equal(extractGoogleDriveFolderId('https://example.com/folders/abc123'), null);
+});
+
+test('buildEditableScheduleFromRealisasi extracts startTime and duration from saved report range', () => {
+  const sched = buildEditableScheduleFromRealisasi({
+    Jam_Kegiatan: '08.00 - 09.30 WIB',
+    Shift_Kerja: 'Pagi',
+  });
+  assert.equal(sched.startTime, '08:00');
+  assert.equal(sched.durationMinutes, 90);
+  assert.equal(sched.shift, 'Pagi');
+});
+
 
 
 

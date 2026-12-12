@@ -47,7 +47,7 @@ import {
   replyAdminMessage,
   setServerMonthlyPriceIdr,
 } from './db/billingServer.ts';
-import type { EkinerjaDatabase } from './types/ekinerja.ts';
+import type { AppMenuKey, EkinerjaDatabase } from './types/ekinerja.ts';
 import {
   checkAccountSubscriptionStatus,
   formatGeminiFriendlyError,
@@ -262,6 +262,7 @@ export function createApiApp(): express.Express {
         durationMonths?: number;
         expiresAt?: string;
         paketSewa?: string;
+        allowedMenus?: AppMenuKey[];
       };
       const { profile } = createManagedUser(body);
       await upsertSingleUserToSupabase(profile);
@@ -322,6 +323,10 @@ export function createApiApp(): express.Express {
     role: 'Admin' | 'Pegawai',
   ): EkinerjaDatabase {
     if (role === 'Admin') return db;
+    const ownDriveLinks = (db.settings.GOOGLE_DRIVE_LINKS || []).filter(
+      (d) => d.ownerUserId === userId,
+    );
+    const activeDriveExists = ownDriveLinks.some((d) => d.id === db.settings.ACTIVE_DRIVE_ID);
     return {
       ...db,
       users: db.users.filter((u) => u.ID_User === userId),
@@ -331,6 +336,13 @@ export function createApiApp(): express.Express {
       finalizedReports: (db.finalizedReports || []).filter((f) => f.ID_User === userId),
       orders: (db.orders || []).filter((o) => o.ID_User === userId),
       messages: (db.messages || []).filter((m) => m.ID_User === userId),
+      settings: {
+        ...db.settings,
+        GOOGLE_DRIVE_LINKS: ownDriveLinks,
+        ACTIVE_DRIVE_ID: activeDriveExists
+          ? db.settings.ACTIVE_DRIVE_ID
+          : ownDriveLinks[0]?.id || '',
+      },
     };
   }
 

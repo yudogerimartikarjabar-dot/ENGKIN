@@ -12,11 +12,20 @@ import {
 } from 'lucide-react';
 import {
   GeotagPosition,
+  GoogleDriveTarget,
   InstansiSettings,
   PaperOrientation,
   PaperSize,
   UserProfile,
 } from '../types/ekinerja';
+import {
+  getGoogleDriveAuthState,
+  type GoogleDriveAuthState,
+  initGoogleDriveAuthListener,
+  signInGoogleDrive,
+  signOutGoogleDrive,
+} from '../services/googleDriveClient';
+import { canAccessMenu, getEffectiveUserDriveLinks } from '../utils/ekinerjaLogic';
 import { GoogleDriveConfigCard } from './GoogleDriveConfigCard';
 
 interface PengaturanViewProps {
@@ -24,6 +33,7 @@ interface PengaturanViewProps {
   settings: InstansiSettings;
   onSaveProfile: (payload: UserProfile) => void;
   onSaveSettings: (settings: InstansiSettings) => void;
+  onSaveUserDriveConfig: (nextLinks: GoogleDriveTarget[], nextActiveId: string) => void;
   onResetDemo: () => void;
   onNotify: (message: string, isError?: boolean) => void;
 }
@@ -33,6 +43,7 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({
   settings,
   onSaveProfile,
   onSaveSettings,
+  onSaveUserDriveConfig,
   onResetDemo,
   onNotify,
 }) => {
@@ -65,6 +76,44 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({
     settings.GEOTAG_SHOW_TIMESTAMP ?? true,
   );
   const [confirmReset, setConfirmReset] = useState(false);
+  const [googleAuthState, setGoogleAuthState] = useState<GoogleDriveAuthState>(() =>
+    getGoogleDriveAuthState(),
+  );
+
+  useEffect(() => {
+    return initGoogleDriveAuthListener(setGoogleAuthState);
+  }, []);
+
+  const canAccessDriveConfig = canAccessMenu(currentUser, 'drive_config');
+  const { links: userDriveLinks, activeDriveId: userActiveDriveId } = getEffectiveUserDriveLinks(
+    currentUser,
+    settings,
+  );
+
+  const handleConnectGoogle = async () => {
+    try {
+      const { user } = await signInGoogleDrive();
+      setGoogleAuthState({
+        connected: true,
+        email: user.email,
+        displayName: user.displayName,
+      });
+      onNotify(`Akun Google (${user.email || 'Google Drive'}) siap untuk upload langsung.`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal menghubungkan akun Google Drive.';
+      onNotify(msg, true);
+    }
+  };
+
+  const handleDisconnectGoogle = async () => {
+    try {
+      await signOutGoogleDrive();
+      setGoogleAuthState({ connected: false, email: null, displayName: null });
+      onNotify('Koneksi akun Google Drive diputuskan.');
+    } catch {
+      onNotify('Gagal memutuskan koneksi akun Google.', true);
+    }
+  };
 
   useEffect(() => {
     setNama(currentUser.Nama_Lengkap);
@@ -594,12 +643,18 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({
         </form>
       </div>
 
-      {/* Konfigurasi Multi-Link Google Drive */}
-      <GoogleDriveConfigCard
-        settings={settings}
-        onSaveSettings={onSaveSettings}
-        onNotify={onNotify}
-      />
+      {/* Konfigurasi Multi-Link Google Drive (Terisolasi Per User & Terbatas Akses Menu) */}
+      {canAccessDriveConfig && (
+        <GoogleDriveConfigCard
+          driveLinks={userDriveLinks}
+          activeDriveId={userActiveDriveId}
+          onSaveDriveConfig={onSaveUserDriveConfig}
+          googleAuthState={googleAuthState}
+          onConnectGoogle={handleConnectGoogle}
+          onDisconnectGoogle={handleDisconnectGoogle}
+          onNotify={onNotify}
+        />
+      )}
     </div>
   );
 };

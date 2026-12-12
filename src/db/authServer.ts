@@ -1,8 +1,12 @@
 import crypto from 'crypto';
 import type { Request, Response, NextFunction } from 'express';
-import type { UserProfile } from '../types/ekinerja.ts';
+import type { AppMenuKey, GoogleDriveTarget, UserProfile } from '../types/ekinerja.ts';
 import { INITIAL_EKINERJA_DB } from '../utils/seedData.ts';
-import { addMonthsToIsoDate, checkAccountSubscriptionStatus } from '../utils/ekinerjaLogic.ts';
+import {
+  addMonthsToIsoDate,
+  checkAccountSubscriptionStatus,
+  sanitizeAllowedMenus,
+} from '../utils/ekinerjaLogic.ts';
 
 const SESSION_SECRET =
   process.env.AUTH_SESSION_SECRET?.trim() ||
@@ -203,6 +207,7 @@ export function createManagedUser(input: {
   durationMonths?: number;
   expiresAt?: string;
   paketSewa?: string;
+  allowedMenus?: AppMenuKey[];
 }): { profile: UserProfile; passwordHash: string } {
   ensureInitialSeedUsers();
   const cleanUsername = input.username.trim().toLowerCase();
@@ -222,6 +227,8 @@ export function createManagedUser(input: {
       ? input.expiresAt
       : addMonthsToIsoDate(todayIso, Math.max(1, Number(input.durationMonths || 1)));
 
+  const sanitizedMenus = sanitizeAllowedMenus(input.allowedMenus);
+
   const profile: UserProfile = {
     ID_User: `USR-${Date.now().toString().slice(-6)}`,
     Username: cleanUsername,
@@ -234,6 +241,9 @@ export function createManagedUser(input: {
     Expires_At: expiresAt,
     Is_Active: true,
     Paket_Sewa: input.paketSewa?.trim() || 'Bulanan',
+    Allowed_Menus: sanitizedMenus,
+    Google_Drive_Links: [],
+    Active_Drive_Id: '',
     Nama_Penilai: '',
     NIP_Penilai: '',
     Jabatan_Penilai: '',
@@ -256,6 +266,9 @@ export function updateManagedUser(
     extendMonths?: number;
     isActive?: boolean;
     paketSewa?: string;
+    allowedMenus?: AppMenuKey[] | null;
+    googleDriveLinks?: GoogleDriveTarget[];
+    activeDriveId?: string;
     newPassword?: string;
   },
 ): { profile: UserProfile; passwordHash?: string } {
@@ -274,6 +287,15 @@ export function updateManagedUser(
     nextExpiry = addMonthsToIsoDate(base, Number(patch.extendMonths));
   }
 
+  let nextAllowedMenus = existing.profile.Allowed_Menus;
+  if (existing.profile.Role === 'Admin') {
+    nextAllowedMenus = undefined;
+  } else if (patch.allowedMenus === null) {
+    nextAllowedMenus = undefined;
+  } else if (patch.allowedMenus !== undefined) {
+    nextAllowedMenus = sanitizeAllowedMenus(patch.allowedMenus);
+  }
+
   const updatedProfile: UserProfile = {
     ...existing.profile,
     Nama_Lengkap: patch.namaLengkap?.trim() || existing.profile.Nama_Lengkap,
@@ -284,6 +306,15 @@ export function updateManagedUser(
     Expires_At: existing.profile.Role === 'Admin' ? undefined : nextExpiry,
     Is_Active: patch.isActive !== undefined ? patch.isActive : existing.profile.Is_Active,
     Paket_Sewa: patch.paketSewa?.trim() || existing.profile.Paket_Sewa,
+    Allowed_Menus: nextAllowedMenus,
+    Google_Drive_Links:
+      patch.googleDriveLinks !== undefined
+        ? patch.googleDriveLinks
+        : existing.profile.Google_Drive_Links,
+    Active_Drive_Id:
+      patch.activeDriveId !== undefined
+        ? patch.activeDriveId
+        : existing.profile.Active_Drive_Id,
   };
 
   const nextHash =

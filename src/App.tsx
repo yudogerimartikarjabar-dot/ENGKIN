@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  ClipboardEdit,
   Database,
   FileCheck2,
   LayoutDashboard,
@@ -10,7 +11,6 @@ import {
   Receipt,
   Settings,
   ShieldCheck,
-  Sparkles,
   Target,
 } from 'lucide-react';
 import {
@@ -19,6 +19,7 @@ import {
   AppTab,
   EkinerjaDatabase,
   FinalizedReportRecord,
+  GoogleDriveTarget,
   InstansiSettings,
   MasterRHK,
   OrderInvoice,
@@ -52,7 +53,12 @@ import {
   updateUserProfile,
   upsertRhk,
 } from './services/ekinerjaStorage';
-import { formatTanggalIndoShort } from './utils/ekinerjaLogic';
+import {
+  buildMergedSettingsDriveLinks,
+  canAccessMenu,
+  formatTanggalIndoShort,
+  getFirstAllowedTab,
+} from './utils/ekinerjaLogic';
 import { LoginScreen } from './components/LoginScreen';
 import { DashboardView } from './components/DashboardView';
 import { RhkView } from './components/RhkView';
@@ -84,9 +90,9 @@ const BASE_NAV_ITEMS: { id: AppTab; label: string; mobileLabel: string; icon: Re
   },
   {
     id: 'input',
-    label: 'Input Kinerja + AI',
-    mobileLabel: 'Input AI',
-    icon: <Sparkles className="w-4 h-4 shrink-0" aria-hidden="true" />,
+    label: 'Input Kinerja',
+    mobileLabel: 'Input',
+    icon: <ClipboardEdit className="w-4 h-4 shrink-0" aria-hidden="true" />,
   },
   {
     id: 'laporan',
@@ -130,9 +136,18 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>('dashboard');
   const [toast, setToast] = useState<ToastState | null>(null);
   const [prefillDraft, setPrefillDraft] = useState<SelectedRecommendationPayload | null>(null);
+  const [editingRealisasi, setEditingRealisasi] = useState<RealisasiKinerja | null>(null);
+  const [editReturnTab, setEditReturnTab] = useState<AppTab>('dashboard');
 
   const currentUser =
     (authUser && db.users.find((u) => u.ID_User === authUser.ID_User)) || authUser;
+
+  useEffect(() => {
+    if (!currentUser) return;
+    if (!canAccessMenu(currentUser, activeTab)) {
+      setActiveTab(getFirstAllowedTab(currentUser));
+    }
+  }, [currentUser, activeTab]);
 
   const hydrateBillingAndMessages = async () => {
     if (!getAuthToken()) return;
@@ -196,7 +211,7 @@ export default function App() {
       active = false;
       unsubscribe();
     };
-  }, [authUser]);
+  }, [authUser?.ID_User]);
 
   const showToast = (message: string, isError = false) => {
     setToast({ message, isError });
@@ -209,7 +224,8 @@ export default function App() {
     setAuthToken(token);
     setDb(updateUserProfile(user, true));
     setAuthUser(user);
-    setActiveTab(user.Role === 'Admin' ? 'admin' : 'dashboard');
+    setEditingRealisasi(null);
+    setActiveTab(getFirstAllowedTab(user));
     showToast(`Selamat datang, ${user.Nama_Lengkap}.`);
   };
 
@@ -217,6 +233,7 @@ export default function App() {
     setAuthToken(token);
     setDb(updateUserProfile(user, true));
     setAuthUser(user);
+    setEditingRealisasi(null);
     setActiveTab('admin');
     showToast('Akun Administrator Office berhasil diaktifkan.');
   };
@@ -224,6 +241,7 @@ export default function App() {
   const handleLogout = () => {
     setAuthToken(null);
     setAuthUser(null);
+    setEditingRealisasi(null);
     setActiveTab('dashboard');
     setToast(null);
   };
@@ -278,11 +296,42 @@ export default function App() {
     payload: Omit<RealisasiKinerja, 'ID_Laporan' | 'Status_Verifikasi' | 'Catatan_Penilai'>,
   ) => {
     setDb(addRealisasi(payload));
-    setActiveTab('dashboard');
+    setActiveTab(canAccessMenu(currentUser, 'dashboard') ? 'dashboard' : getFirstAllowedTab(currentUser));
   };
 
   const handleUpdateRealisasi = (idLaporan: string, patch: Partial<RealisasiKinerja>) => {
     setDb(updateRealisasi(idLaporan, patch));
+  };
+
+  const handleStartEditRealisasi = (item: RealisasiKinerja) => {
+    if (!canAccessMenu(currentUser, 'input')) {
+      showToast('Menu Input Kinerja belum diaktifkan untuk akun Anda.', true);
+      return;
+    }
+    setEditReturnTab(activeTab === 'laporan' ? 'laporan' : 'dashboard');
+    setEditingRealisasi(item);
+    setActiveTab('input');
+  };
+
+  const handleUpdateRealisasiFromInput = (
+    idLaporan: string,
+    patch: Partial<RealisasiKinerja>,
+  ) => {
+    setDb(updateRealisasi(idLaporan, patch));
+    setEditingRealisasi(null);
+    const returnTarget = canAccessMenu(currentUser, editReturnTab)
+      ? editReturnTab
+      : getFirstAllowedTab(currentUser);
+    setActiveTab(returnTarget);
+    showToast('Perubahan laporan kegiatan berhasil disimpan.');
+  };
+
+  const handleCancelEditRealisasi = () => {
+    setEditingRealisasi(null);
+    const returnTarget = canAccessMenu(currentUser, editReturnTab)
+      ? editReturnTab
+      : getFirstAllowedTab(currentUser);
+    setActiveTab(returnTarget);
   };
 
   const handleDeleteRealisasi = (idLaporan: string) => {
@@ -319,7 +368,45 @@ export default function App() {
     setDb(updateInstansiSettings(nextSettings, true));
   };
 
+  const handleSaveUserDriveConfig = (
+    nextLinks: GoogleDriveTarget[],
+    nextActiveId: string,
+  ) => {
+    if (!currentUser) return;
+    const stampedLinks = nextLinks.map((d) => ({
+      ...d,
+      ownerUserId: d.ownerUserId || currentUser.ID_User,
+    }));
+    const updatedUser: UserProfile = {
+      ...currentUser,
+      Google_Drive_Links: stampedLinks,
+      Active_Drive_Id: nextActiveId,
+    };
+    updateUserProfile(updatedUser);
+    setAuthUser(updatedUser);
+
+    const mergedGlobalLinks = buildMergedSettingsDriveLinks(
+      currentUser.ID_User,
+      stampedLinks,
+      db.settings.GOOGLE_DRIVE_LINKS || [],
+      currentUser.Role === 'Admin',
+    );
+    setDb(
+      updateInstansiSettings({
+        ...db.settings,
+        GOOGLE_DRIVE_LINKS: mergedGlobalLinks,
+        ACTIVE_DRIVE_ID:
+          currentUser.Role === 'Admin' ? nextActiveId : db.settings.ACTIVE_DRIVE_ID || '',
+      }),
+    );
+  };
+
   const handleApplyRecommendation = (payload: SelectedRecommendationPayload) => {
+    if (!canAccessMenu(currentUser, 'input')) {
+      showToast('Menu Input Kinerja belum diaktifkan untuk akun Anda.', true);
+      return;
+    }
+    setEditingRealisasi(null);
     setPrefillDraft(payload);
     setActiveTab('input');
     showToast('Rekomendasi kegiatan keasramaan diterapkan ke formulir input kinerja.');
@@ -367,10 +454,13 @@ export default function App() {
     );
   }
 
+  const filteredBaseNav = BASE_NAV_ITEMS.filter((item) =>
+    canAccessMenu(currentUser, item.id),
+  );
   const navItems =
     currentUser.Role === 'Admin'
       ? [
-          ...BASE_NAV_ITEMS,
+          ...filteredBaseNav,
           {
             id: 'admin' as AppTab,
             label: 'Kelola Akun & Sewa',
@@ -378,7 +468,7 @@ export default function App() {
             icon: <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />,
           },
         ]
-      : BASE_NAV_ITEMS;
+      : filteredBaseNav;
 
   return (
     <div className="min-h-screen flex flex-col md:flex-row bg-[#F4F7FB]">
@@ -480,19 +570,20 @@ export default function App() {
         </header>
 
         <main className="max-w-6xl w-full mx-auto p-4 sm:p-6 lg:p-8 flex-1">
-          {activeTab === 'dashboard' && (
+          {activeTab === 'dashboard' && canAccessMenu(currentUser, 'dashboard') && (
             <DashboardView
               currentUser={currentUser}
               rhkList={db.rhk}
               realisasiList={db.realisasi}
               onSwitchTab={setActiveTab}
               onRefresh={() => void handleRefresh()}
+              onEditRealisasi={handleStartEditRealisasi}
               onDeleteRealisasi={handleDeleteRealisasi}
               onApplyRecommendation={handleApplyRecommendation}
             />
           )}
 
-          {activeTab === 'rhk' && (
+          {activeTab === 'rhk' && canAccessMenu(currentUser, 'rhk') && (
             <RhkView
               currentUser={currentUser}
               rhkList={db.rhk}
@@ -508,21 +599,24 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'input' && (
+          {activeTab === 'input' && canAccessMenu(currentUser, 'input') && (
             <InputKinerjaView
               currentUser={currentUser}
               rhkList={db.rhk}
               realisasiList={db.realisasi}
               settings={db.settings}
               prefillDraft={prefillDraft}
+              editingRealisasi={editingRealisasi}
               onConsumePrefill={() => setPrefillDraft(null)}
+              onCancelEdit={handleCancelEditRealisasi}
               onSaveSettings={handleSaveSettings}
               onSaveRealisasi={handleSaveRealisasi}
+              onUpdateRealisasi={handleUpdateRealisasiFromInput}
               onNotify={showToast}
             />
           )}
 
-          {activeTab === 'laporan' && (
+          {activeTab === 'laporan' && canAccessMenu(currentUser, 'laporan') && (
             <LaporanView
               currentUser={currentUser}
               rhkList={db.rhk}
@@ -531,9 +625,11 @@ export default function App() {
               finalizedReports={db.finalizedReports}
               settings={db.settings}
               onSaveSettings={handleSaveSettings}
+              onSaveUserDriveConfig={handleSaveUserDriveConfig}
               onSaveProfile={handleSaveProfile}
               onUpdateRhkText={handleUpdateRhkText}
               onUpdateRealisasi={handleUpdateRealisasi}
+              onEditRealisasi={handleStartEditRealisasi}
               onAddAttachment={handleAddAttachment}
               onUpdateAttachment={handleUpdateAttachment}
               onRemoveAttachment={handleRemoveAttachment}
@@ -543,7 +639,7 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'layanan' && (
+          {activeTab === 'layanan' && canAccessMenu(currentUser, 'layanan') && (
             <LayananBillingView
               currentUser={currentUser}
               orders={db.orders}
@@ -555,7 +651,7 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'supabase' && (
+          {activeTab === 'supabase' && canAccessMenu(currentUser, 'supabase') && (
             <SupabaseConfigView
               currentUser={currentUser}
               db={db}
@@ -566,12 +662,13 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'pengaturan' && (
+          {activeTab === 'pengaturan' && canAccessMenu(currentUser, 'pengaturan') && (
             <PengaturanView
               currentUser={currentUser}
               settings={db.settings}
               onSaveProfile={handleSaveProfile}
               onSaveSettings={handleSaveSettings}
+              onSaveUserDriveConfig={handleSaveUserDriveConfig}
               onResetDemo={handleResetDemo}
               onNotify={showToast}
             />

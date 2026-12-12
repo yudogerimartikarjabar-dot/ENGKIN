@@ -1,8 +1,12 @@
 import {
+  AppMenuKey,
+  AppTab,
   EkinerjaDatabase,
   ExcelAnalysisData,
   ExcelCategoryStat,
   ExcelNumericStat,
+  GoogleDriveTarget,
+  InstansiSettings,
   MasterRHK,
   PaperOrientation,
   PaperSize,
@@ -1411,6 +1415,9 @@ export interface SupabaseUserUpsertRow {
   expires_at: string;
   is_active: boolean;
   paket_sewa: string;
+  allowed_menus: AppMenuKey[] | null;
+  google_drive_links: GoogleDriveTarget[];
+  active_drive_id: string;
   updated_at: string;
 }
 
@@ -1463,6 +1470,11 @@ export function prepareSupabaseUserRows(params: {
         Expires_At: sv.Expires_At,
         Is_Active: sv.Is_Active,
         Paket_Sewa: sv.Paket_Sewa,
+        Allowed_Menus: sv.Allowed_Menus !== undefined ? sv.Allowed_Menus : cu.Allowed_Menus,
+        Google_Drive_Links: Array.isArray(cu.Google_Drive_Links)
+          ? cu.Google_Drive_Links
+          : sv.Google_Drive_Links,
+        Active_Drive_Id: cu.Active_Drive_Id !== undefined ? cu.Active_Drive_Id : sv.Active_Drive_Id,
       });
     } else {
       mergedById.set(cu.ID_User, { ...cu });
@@ -1488,6 +1500,7 @@ export function prepareSupabaseUserRows(params: {
 
     const memHash = params.getPasswordHash(targetId) || params.getPasswordHash(rawId) || '';
     const existingRemoteHash = remoteHashById.get(targetId) || '';
+    const cleanAllowedMenus = sanitizeAllowedMenus(user.Allowed_Menus);
     const candidateRow: SupabaseUserUpsertRow = {
       id_user: targetId,
       username: cleanUsername,
@@ -1501,6 +1514,9 @@ export function prepareSupabaseUserRows(params: {
       expires_at: String(user.Expires_At || '2027-01-10'),
       is_active: user.Is_Active ?? true,
       paket_sewa: String(user.Paket_Sewa || 'Bulanan'),
+      allowed_menus: cleanAllowedMenus ?? null,
+      google_drive_links: Array.isArray(user.Google_Drive_Links) ? user.Google_Drive_Links : [],
+      active_drive_id: String(user.Active_Drive_Id || ''),
       updated_at: nowIso,
     };
 
@@ -1520,6 +1536,218 @@ export function prepareSupabaseUserRows(params: {
   const rows = Array.from(rowsByUsername.values());
   const validUserIds = new Set(rows.map((r) => r.id_user));
   return { rows, validUserIds, idRemap };
+}
+
+export interface MenuPermissionOption {
+  key: AppMenuKey;
+  label: string;
+  description: string;
+}
+
+export const MENU_PERMISSION_OPTIONS: MenuPermissionOption[] = [
+  { key: 'dashboard', label: 'Dashboard Ringkasan', description: 'Beranda statistik & rekap berurutan' },
+  { key: 'rhk', label: 'Master RHK & Target', description: 'Daftar RHK & target capaian SKP' },
+  { key: 'input', label: 'Input Kinerja', description: 'Formulir catat kegiatan harian & kamera geotag' },
+  { key: 'laporan', label: 'Pusat Laporan & PDF', description: 'Cetak, unduh PDF/Word/Excel & edit laporan' },
+  {
+    key: 'drive_config',
+    label: 'Konfigurasi Link Google Drive',
+    description: 'Panel kirim harian Multi-Drive milik masing-masing akun',
+  },
+  { key: 'layanan', label: 'Pesan & Tagihan', description: 'Tagihan sewa & pesan admin' },
+  { key: 'supabase', label: 'Database Supabase', description: 'Sinkronisasi cadangan cloud' },
+  { key: 'pengaturan', label: 'Profil & Kop Surat', description: 'Biodata pegawai, penilai & kop surat' },
+];
+
+export const DEFAULT_PEGAWAI_MENUS: AppMenuKey[] = MENU_PERMISSION_OPTIONS.map((m) => m.key);
+
+const VALID_MENU_KEY_SET = new Set<string>(DEFAULT_PEGAWAI_MENUS);
+
+export function sanitizeAllowedMenus(raw: unknown): AppMenuKey[] | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  let parsed: unknown = raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!Array.isArray(parsed)) return undefined;
+  const unique = new Set<AppMenuKey>();
+  for (const item of parsed) {
+    if (typeof item === 'string' && VALID_MENU_KEY_SET.has(item)) {
+      unique.add(item as AppMenuKey);
+    }
+  }
+  return Array.from(unique);
+}
+
+export function getAllowedMenusForUser(
+  user?: Pick<UserProfile, 'Role' | 'Allowed_Menus'> | null,
+): AppMenuKey[] {
+  if (!user) return [];
+  if (user.Role === 'Admin') {
+    return [...DEFAULT_PEGAWAI_MENUS];
+  }
+  const clean = sanitizeAllowedMenus(user.Allowed_Menus);
+  if (clean !== undefined) {
+    return clean;
+  }
+  return [...DEFAULT_PEGAWAI_MENUS];
+}
+
+export function canAccessMenu(
+  user: Pick<UserProfile, 'Role' | 'Allowed_Menus'> | null | undefined,
+  menuKey: AppMenuKey | 'admin',
+): boolean {
+  if (!user) return false;
+  if (user.Role === 'Admin') return true;
+  if (menuKey === 'admin') return false;
+  return getAllowedMenusForUser(user).includes(menuKey);
+}
+
+const ORDERED_SIDEBAR_TABS: Exclude<AppTab, 'admin'>[] = [
+  'dashboard',
+  'rhk',
+  'input',
+  'laporan',
+  'layanan',
+  'supabase',
+  'pengaturan',
+];
+
+export function getFirstAllowedTab(
+  user?: Pick<UserProfile, 'Role' | 'Allowed_Menus'> | null,
+): AppTab {
+  if (!user) return 'dashboard';
+  if (user.Role === 'Admin') return 'admin';
+  const allowed = new Set(getAllowedMenusForUser(user));
+  for (const tab of ORDERED_SIDEBAR_TABS) {
+    if (allowed.has(tab)) return tab;
+  }
+  return 'pengaturan';
+}
+
+export function extractGoogleDriveFolderId(rawUrlOrId: string): string | null {
+  const clean = String(rawUrlOrId || '').trim();
+  if (!clean) return null;
+
+  if (/^[a-zA-Z0-9_-]{10,}$/.test(clean)) {
+    return clean;
+  }
+
+  const withScheme = /^https?:\/\//i.test(clean) ? clean : `https://${clean}`;
+  try {
+    const parsed = new URL(withScheme);
+    if (!parsed.hostname.toLowerCase().includes('google.com')) {
+      return null;
+    }
+    const foldersMatch = parsed.pathname.match(/\/folders\/([a-zA-Z0-9_-]+)/);
+    if (foldersMatch?.[1]) return foldersMatch[1];
+
+    const idParam = parsed.searchParams.get('id');
+    if (idParam && /^[a-zA-Z0-9_-]{5,}$/.test(idParam)) {
+      return idParam;
+    }
+
+    if (
+      parsed.pathname.includes('/drive/my-drive') ||
+      parsed.pathname === '/drive' ||
+      parsed.pathname === '/drive/' ||
+      parsed.pathname === '/'
+    ) {
+      return 'root';
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function getEffectiveUserDriveLinks(
+  user: Pick<UserProfile, 'ID_User' | 'Role' | 'Google_Drive_Links' | 'Active_Drive_Id'> | null | undefined,
+  settings?: Pick<InstansiSettings, 'GOOGLE_DRIVE_LINKS' | 'ACTIVE_DRIVE_ID'> | null,
+): { links: GoogleDriveTarget[]; activeDriveId: string } {
+  if (!user) return { links: [], activeDriveId: '' };
+
+  const settingsLinks = Array.isArray(settings?.GOOGLE_DRIVE_LINKS)
+    ? settings.GOOGLE_DRIVE_LINKS
+    : [];
+
+  let links: GoogleDriveTarget[] = [];
+
+  if (user.Role === 'Admin') {
+    if (Array.isArray(user.Google_Drive_Links)) {
+      links = user.Google_Drive_Links;
+    } else {
+      links = settingsLinks;
+    }
+  } else if (Array.isArray(user.Google_Drive_Links)) {
+    links = user.Google_Drive_Links.filter(
+      (d) => !d.ownerUserId || d.ownerUserId === user.ID_User,
+    );
+  } else {
+    // Fallback strictly to links explicitly owned by this user — never expose other users' or unowned links
+    links = settingsLinks.filter((d) => d.ownerUserId === user.ID_User);
+  }
+
+  const candidateActive = user.Active_Drive_Id || settings?.ACTIVE_DRIVE_ID || '';
+  const activeExists = links.some((d) => d.id === candidateActive);
+  return {
+    links,
+    activeDriveId: activeExists ? candidateActive : links[0]?.id || '',
+  };
+}
+
+export function buildMergedSettingsDriveLinks(
+  userId: string,
+  nextUserLinks: GoogleDriveTarget[],
+  existingSettingsLinks: GoogleDriveTarget[] = [],
+  isAdmin = false,
+): GoogleDriveTarget[] {
+  const stampedUserLinks = nextUserLinks.map((link) => ({
+    ...link,
+    ownerUserId: link.ownerUserId || userId,
+  }));
+
+  if (isAdmin) {
+    const nonAdminOwned = (existingSettingsLinks || []).filter(
+      (link) => link.ownerUserId && link.ownerUserId !== userId,
+    );
+    const byId = new Map<string, GoogleDriveTarget>();
+    for (const item of stampedUserLinks) byId.set(item.id, item);
+    for (const item of nonAdminOwned) {
+      if (!byId.has(item.id)) byId.set(item.id, item);
+    }
+    return Array.from(byId.values());
+  }
+
+  const otherUsersLinks = (existingSettingsLinks || []).filter(
+    (link) => link.ownerUserId !== userId,
+  );
+  return [...otherUsersLinks, ...stampedUserLinks];
+}
+
+export function buildEditableScheduleFromRealisasi(
+  item: Pick<RealisasiKinerja, 'Jam_Kegiatan' | 'Shift_Kerja'>,
+): { startTime: string; durationMinutes: number; shift: ShiftKerja } {
+  const parsed = parseTimeAndDurationFromAi(item.Jam_Kegiatan || '');
+  if (parsed) {
+    return {
+      startTime: parsed.startTime,
+      durationMinutes: parsed.durationMinutes,
+      shift: item.Shift_Kerja || determineShift(parsed.startTime),
+    };
+  }
+  const shift: ShiftKerja = item.Shift_Kerja || 'Pagi';
+  return {
+    startTime: getShiftDefaultStartTime(shift),
+    durationMinutes: 60,
+    shift,
+  };
 }
 
 

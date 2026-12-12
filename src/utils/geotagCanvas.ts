@@ -49,9 +49,18 @@ export async function renderGeotagOnCanvas(
   targetHeight: number,
   options: GeotagStampOptions,
 ): Promise<string> {
+  let safeW = Math.max(1, Math.round(targetWidth));
+  let safeH = Math.max(1, Math.round(targetHeight));
+  const minDim = Math.min(safeW, safeH);
+  if (minDim < 320) {
+    const upScale = 320 / minDim;
+    safeW = Math.round(safeW * upScale);
+    safeH = Math.round(safeH * upScale);
+  }
+
   const canvas = document.createElement('canvas');
-  canvas.width = Math.max(320, targetWidth);
-  canvas.height = Math.max(240, targetHeight);
+  canvas.width = safeW;
+  canvas.height = safeH;
   const ctx = canvas.getContext('2d');
   if (!ctx) {
     throw new Error('Canvas 2D tidak tersedia pada browser.');
@@ -71,10 +80,10 @@ export async function renderGeotagOnCanvas(
   }
 
   if (lines.length === 0 && !options.showLogo) {
-    return canvas.toDataURL('image/jpeg', 0.84);
+    return canvas.toDataURL('image/jpeg', 0.86);
   }
 
-  const scale = Math.max(0.75, canvas.width / 800);
+  const scale = Math.max(0.7, Math.min(1.25, Math.min(canvas.width, canvas.height) / 560));
   const padX = Math.round(14 * scale);
   const padY = Math.round(11 * scale);
   const logoSize = options.showLogo ? Math.round(44 * scale) : 0;
@@ -90,17 +99,23 @@ export async function renderGeotagOnCanvas(
     if (measured > maxTextWidth) maxTextWidth = measured;
   }
 
-  const maxCardWidth = canvas.width - Math.round(28 * scale);
+  const margin = Math.round(14 * scale);
+  const maxCardWidth = Math.max(120, canvas.width - margin * 2);
   const cardWidth = Math.min(maxCardWidth, padX * 2 + logoSize + logoGap + maxTextWidth + 8);
   const contentHeight = Math.max(logoSize, lines.length * lineHeight);
-  const cardHeight = padY * 2 + contentHeight;
+  const cardHeight = Math.min(canvas.height - margin * 2, padY * 2 + contentHeight);
 
-  const margin = Math.round(14 * scale);
   const isRight = options.position === 'bottom-right' || options.position === 'top-right';
   const isTop = options.position === 'top-left' || options.position === 'top-right';
 
-  const cardX = isRight ? canvas.width - margin - cardWidth : margin;
-  const cardY = isTop ? margin : canvas.height - margin - cardHeight;
+  const cardX = Math.max(
+    margin,
+    Math.min(canvas.width - margin - cardWidth, isRight ? canvas.width - margin - cardWidth : margin),
+  );
+  const cardY = Math.max(
+    margin,
+    Math.min(canvas.height - margin - cardHeight, isTop ? margin : canvas.height - margin - cardHeight),
+  );
 
   // Measured dark contrast scrim for legibility across bright/dark camera frames
   ctx.save();
@@ -152,7 +167,7 @@ export async function renderGeotagOnCanvas(
   }
 
   const textStartX = cardX + padX + logoSize + logoGap;
-  const maxAvailableTextW = cardWidth - (padX * 2 + logoSize + logoGap);
+  const maxAvailableTextW = Math.max(40, cardWidth - (padX * 2 + logoSize + logoGap));
   let currentY =
     cardY + Math.round((cardHeight - lines.length * lineHeight) / 2) + Math.round(13 * scale);
 
@@ -168,5 +183,5 @@ export async function renderGeotagOnCanvas(
   }
 
   ctx.restore();
-  return canvas.toDataURL('image/jpeg', 0.84);
+  return canvas.toDataURL('image/jpeg', 0.86);
 }

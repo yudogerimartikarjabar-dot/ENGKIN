@@ -38,6 +38,29 @@ function getBase64ImageType(dataUrl: string): 'JPEG' | 'PNG' {
   return dataUrl.includes('image/png') ? 'PNG' : 'JPEG';
 }
 
+function addImageFitBox(
+  doc: jsPDF,
+  dataUrl: string,
+  boxX: number,
+  boxY: number,
+  maxW: number,
+  maxH: number,
+): void {
+  try {
+    const props = doc.getImageProperties(dataUrl);
+    const imgW = props.width || maxW;
+    const imgH = props.height || maxH;
+    const ratio = Math.min(maxW / imgW, maxH / imgH);
+    const drawW = imgW * ratio;
+    const drawH = imgH * ratio;
+    const drawX = boxX + (maxW - drawW) / 2;
+    const drawY = boxY + (maxH - drawH) / 2;
+    doc.addImage(dataUrl, getBase64ImageType(dataUrl), drawX, drawY, drawW, drawH);
+  } catch {
+    // ignore invalid image
+  }
+}
+
 function drawKopSurat(
   doc: jsPDF,
   settings: InstansiSettings,
@@ -142,7 +165,7 @@ function drawUserSignature(
   doc.text(`NIP. ${currentUser.NIP}`, sigCenterX, nameY + 4.8, { align: 'center' });
 }
 
-export function downloadEkinerjaPdf({
+export function buildEkinerjaPdfDoc({
   currentUser,
   rhkToRender,
   allMyRhk,
@@ -155,7 +178,7 @@ export function downloadEkinerjaPdf({
   reportMode = 'per_rhk',
   todayStr,
   customFileName,
-}: PdfExportParams): void {
+}: PdfExportParams): { doc: jsPDF; fileName: string } {
   const paperSize = settings.PAPER_SIZE || 'A4';
   const orientation = settings.PAPER_ORIENTATION || 'portrait';
   const margin = Math.max(8, Math.min(30, Number(settings.PAPER_MARGIN_MM ?? 15)));
@@ -317,7 +340,7 @@ export function downloadEkinerjaPdf({
     const colTgl = 19;
     const colJam = 23;
     const colRhk = 15;
-    const colDok = 32;
+    const colDok = 34;
     const colDesc = Math.max(45, contentWidth - (colNo + colTgl + colJam + colRhk + colDok));
 
     autoTable(doc, {
@@ -354,27 +377,21 @@ export function downloadEkinerjaPdf({
           data.section === 'body' &&
           consolidated.combinedActivities[data.row.index]?.Foto_Base64_Atau_URL
         ) {
-          data.cell.styles.minCellHeight = 23;
+          data.cell.styles.minCellHeight = 26;
         }
       },
       didDrawCell: (data) => {
         if (data.section === 'body' && data.column.index === 5) {
           const item = consolidated.combinedActivities[data.row.index];
           if (item?.Foto_Base64_Atau_URL?.startsWith('data:image/')) {
-            try {
-              const imgW = 26;
-              const imgH = 19;
-              doc.addImage(
-                item.Foto_Base64_Atau_URL,
-                getBase64ImageType(item.Foto_Base64_Atau_URL),
-                data.cell.x + (data.cell.width - imgW) / 2,
-                data.cell.y + (data.cell.height - imgH) / 2,
-                imgW,
-                imgH,
-              );
-            } catch {
-              // ignore invalid image
-            }
+            addImageFitBox(
+              doc,
+              item.Foto_Base64_Atau_URL,
+              data.cell.x + 1.5,
+              data.cell.y + 1.5,
+              data.cell.width - 3,
+              data.cell.height - 3,
+            );
           }
         }
       },
@@ -446,7 +463,7 @@ export function downloadEkinerjaPdf({
     const colTgl = 20;
     const colJam = 23;
     const colRhk = 16;
-    const colDok = 34;
+    const colDok = 36;
     const colDesc = Math.max(45, contentWidth - (colNo + colTgl + colJam + colRhk + colDok));
 
     autoTable(doc, {
@@ -480,27 +497,21 @@ export function downloadEkinerjaPdf({
       },
       didParseCell: (data) => {
         if (data.section === 'body' && dayActivities[data.row.index]?.Foto_Base64_Atau_URL) {
-          data.cell.styles.minCellHeight = 24;
+          data.cell.styles.minCellHeight = 27;
         }
       },
       didDrawCell: (data) => {
         if (data.section === 'body' && data.column.index === 5) {
           const item = dayActivities[data.row.index];
           if (item?.Foto_Base64_Atau_URL?.startsWith('data:image/')) {
-            try {
-              const imgW = 28;
-              const imgH = 20;
-              doc.addImage(
-                item.Foto_Base64_Atau_URL,
-                getBase64ImageType(item.Foto_Base64_Atau_URL),
-                data.cell.x + (data.cell.width - imgW) / 2,
-                data.cell.y + (data.cell.height - imgH) / 2,
-                imgW,
-                imgH,
-              );
-            } catch {
-              // ignore invalid image
-            }
+            addImageFitBox(
+              doc,
+              item.Foto_Base64_Atau_URL,
+              data.cell.x + 1.5,
+              data.cell.y + 1.5,
+              data.cell.width - 3,
+              data.cell.height - 3,
+            );
           }
         }
       },
@@ -593,7 +604,7 @@ export function downloadEkinerjaPdf({
       const colTgl = 21;
       const colJam = 24;
       const colShift = 15;
-      const colDok = 36;
+      const colDok = 38;
       const colDesc = Math.max(45, contentWidth - (colNo + colTgl + colJam + colShift + colDok));
 
       autoTable(doc, {
@@ -627,27 +638,21 @@ export function downloadEkinerjaPdf({
         },
         didParseCell: (data) => {
           if (data.section === 'body' && lapRhk[data.row.index]?.Foto_Base64_Atau_URL) {
-            data.cell.styles.minCellHeight = 25;
+            data.cell.styles.minCellHeight = 28;
           }
         },
         didDrawCell: (data) => {
           if (data.section === 'body' && data.column.index === 5) {
             const item = lapRhk[data.row.index];
             if (item?.Foto_Base64_Atau_URL?.startsWith('data:image/')) {
-              try {
-                const imgW = 30;
-                const imgH = 21;
-                doc.addImage(
-                  item.Foto_Base64_Atau_URL,
-                  getBase64ImageType(item.Foto_Base64_Atau_URL),
-                  data.cell.x + (data.cell.width - imgW) / 2,
-                  data.cell.y + (data.cell.height - imgH) / 2,
-                  imgW,
-                  imgH,
-                );
-              } catch {
-                // ignore invalid image
-              }
+              addImageFitBox(
+                doc,
+                item.Foto_Base64_Atau_URL,
+                data.cell.x + 1.5,
+                data.cell.y + 1.5,
+                data.cell.width - 3,
+                data.cell.height - 3,
+              );
             }
           }
         },
@@ -786,23 +791,12 @@ export function downloadEkinerjaPdf({
       }
 
       if (att.File_Type === 'image' && att.Preview_Data_URL?.startsWith('data:image/')) {
-        if (ay + 42 > heightMm - margin) {
+        if (ay + 46 > heightMm - margin) {
           doc.addPage();
           ay = margin;
         }
-        try {
-          doc.addImage(
-            att.Preview_Data_URL,
-            getBase64ImageType(att.Preview_Data_URL),
-            margin,
-            ay,
-            56,
-            38,
-          );
-          ay += 42;
-        } catch {
-          // ignore invalid image
-        }
+        addImageFitBox(doc, att.Preview_Data_URL, margin, ay, 60, 42);
+        ay += 45;
       }
 
       if (att.Excel_Data?.numericStats?.length) {
@@ -847,5 +841,19 @@ export function downloadEkinerjaPdf({
     .replace(/[^\w\s,-]/g, '')
     .replace(/[.\s]+$/, '')
     .trim();
-  doc.save(`${safeFileBase}.pdf`);
+  const fileName = `${safeFileBase}.pdf`;
+  return { doc, fileName };
+}
+
+export function buildEkinerjaPdfBlob(params: PdfExportParams): { blob: Blob; fileName: string } {
+  const { doc, fileName } = buildEkinerjaPdfDoc(params);
+  return {
+    blob: doc.output('blob'),
+    fileName,
+  };
+}
+
+export function downloadEkinerjaPdf(params: PdfExportParams): void {
+  const { doc, fileName } = buildEkinerjaPdfDoc(params);
+  doc.save(fileName);
 }

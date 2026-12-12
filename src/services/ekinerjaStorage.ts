@@ -72,9 +72,10 @@ function normalizeSettings(settings?: Partial<InstansiSettings>): InstansiSettin
       ? settings.GOOGLE_DRIVE_LINKS
       : INITIAL_EKINERJA_DB.settings.GOOGLE_DRIVE_LINKS,
     ACTIVE_DRIVE_ID:
-      settings?.ACTIVE_DRIVE_ID ||
-      (Array.isArray(settings?.GOOGLE_DRIVE_LINKS) && settings.GOOGLE_DRIVE_LINKS[0]?.id) ||
-      INITIAL_EKINERJA_DB.settings.ACTIVE_DRIVE_ID,
+      settings?.ACTIVE_DRIVE_ID !== undefined
+        ? settings.ACTIVE_DRIVE_ID
+        : (Array.isArray(settings?.GOOGLE_DRIVE_LINKS) && settings.GOOGLE_DRIVE_LINKS[0]?.id) ||
+          INITIAL_EKINERJA_DB.settings.ACTIVE_DRIVE_ID,
   };
 }
 

@@ -7,6 +7,7 @@ import {
   Inbox,
   KeyRound,
   Landmark,
+  ListChecks,
   MailCheck,
   Power,
   Receipt,
@@ -17,12 +18,21 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react';
-import { AdminMessage, InstansiSettings, OrderInvoice, UserProfile } from '../types/ekinerja';
+import {
+  AdminMessage,
+  AppMenuKey,
+  InstansiSettings,
+  OrderInvoice,
+  UserProfile,
+} from '../types/ekinerja';
 import { getAuthHeaders } from '../services/ekinerjaStorage';
 import {
   checkAccountSubscriptionStatus,
+  DEFAULT_PEGAWAI_MENUS,
   formatRupiah,
   formatTanggalIndoShort,
+  getAllowedMenusForUser,
+  MENU_PERMISSION_OPTIONS,
 } from '../utils/ekinerjaLogic';
 import { exportInvoicePdf } from '../utils/invoicePdfExport';
 
@@ -73,10 +83,15 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   const [durationMonths, setDurationMonths] = useState<number>(1);
   const [customExpiry, setCustomExpiry] = useState('');
   const [paketSewa, setPaketSewa] = useState('Bulanan (1 Bulan)');
+  const [allowedMenusDraft, setAllowedMenusDraft] = useState<AppMenuKey[]>([
+    ...DEFAULT_PEGAWAI_MENUS,
+  ]);
   const [submitting, setSubmitting] = useState(false);
 
   const [passwordEditUserId, setPasswordEditUserId] = useState<string>('');
   const [newUserPassword, setNewUserPassword] = useState('');
+  const [menuEditUserId, setMenuEditUserId] = useState<string>('');
+  const [menuDrafts, setMenuDrafts] = useState<AppMenuKey[]>([]);
   const [officeName, setOfficeName] = useState(
     settings.OFFICE_CONTACT_NAME || 'Office E-Kinerja Digital',
   );
@@ -161,6 +176,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
           durationMonths,
           expiresAt: customExpiry || undefined,
           paketSewa,
+          allowedMenus: allowedMenusDraft,
         }),
       });
       const data = (await res.json()) as {
@@ -179,6 +195,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       setNip('');
       setEmail('');
       setCustomExpiry('');
+      setAllowedMenusDraft([...DEFAULT_PEGAWAI_MENUS]);
       onNotify('Akun sewa pengguna berhasil dibuat.');
     } catch {
       onNotify('Gagal terhubung ke server untuk membuat akun.', true);
@@ -186,6 +203,9 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       setSubmitting(false);
     }
   };
+
+  const toggleMenuSelection = (list: AppMenuKey[], key: AppMenuKey): AppMenuKey[] =>
+    list.includes(key) ? list.filter((item) => item !== key) : [...list, key];
 
   const handlePatchUser = async (
     idUser: string,
@@ -581,6 +601,49 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
               </div>
             </div>
 
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-800">
+                  Menu yang Tampil di Akun ({allowedMenusDraft.length}/{MENU_PERMISSION_OPTIONS.length})
+                </span>
+                <div className="flex items-center gap-2 text-[11px] font-bold">
+                  <button
+                    type="button"
+                    onClick={() => setAllowedMenusDraft([...DEFAULT_PEGAWAI_MENUS])}
+                    className="text-blue-900 hover:underline cursor-pointer"
+                  >
+                    Pilih Semua
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAllowedMenusDraft([])}
+                    className="text-slate-500 hover:underline cursor-pointer"
+                  >
+                    Kosongkan
+                  </button>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                {MENU_PERMISSION_OPTIONS.map((opt) => (
+                  <label
+                    key={opt.key}
+                    className="flex items-start gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] text-slate-800 cursor-pointer"
+                  >
+                    <input
+                      type="checkbox"
+                      data-testid={`create-menu-perm-${opt.key}`}
+                      checked={allowedMenusDraft.includes(opt.key)}
+                      onChange={() =>
+                        setAllowedMenusDraft((prev) => toggleMenuSelection(prev, opt.key))
+                      }
+                      className="mt-0.5 rounded"
+                    />
+                    <span className="font-semibold leading-snug">{opt.label}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+
             <button
               type="submit"
               disabled={submitting}
@@ -667,6 +730,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
               {uniqueUsersList.map((u) => {
                 const sub = checkAccountSubscriptionStatus(u);
                 const isAdmin = u.Role === 'Admin';
+                const effectiveMenus = getAllowedMenusForUser(u);
                 return (
                   <article
                     key={u.ID_User}
@@ -694,6 +758,14 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-50 border border-rose-200 text-rose-800 text-[11px] font-bold">
                               <ShieldAlert className="w-3 h-3" aria-hidden="true" />
                               {sub.expired ? 'Kadaluarsa (Data Aman)' : 'Nonaktif (Data Aman)'}
+                            </span>
+                          )}
+                          {!isAdmin && (
+                            <span
+                              data-testid={`user-menu-count-${u.Username}`}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 border border-blue-200 text-blue-900 text-[11px] font-bold"
+                            >
+                              Menu: {effectiveMenus.length}/{MENU_PERMISSION_OPTIONS.length}
                             </span>
                           )}
                         </div>
@@ -799,6 +871,27 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
 
                         <button
                           type="button"
+                          data-testid={`btn-edit-menus-${u.Username}`}
+                          onClick={() => {
+                            if (menuEditUserId === u.ID_User) {
+                              setMenuEditUserId('');
+                            } else {
+                              setMenuEditUserId(u.ID_User);
+                              setMenuDrafts(getAllowedMenusForUser(u));
+                            }
+                          }}
+                          className={`border text-[11px] font-bold px-2.5 py-1.5 rounded-lg flex items-center gap-1 cursor-pointer transition ${
+                            menuEditUserId === u.ID_User
+                              ? 'bg-blue-900 border-blue-900 text-white'
+                              : 'bg-white border-slate-300 hover:bg-slate-100 text-slate-700'
+                          }`}
+                        >
+                          <ListChecks className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Atur Menu</span>
+                        </button>
+
+                        <button
+                          type="button"
                           onClick={() => void handleDeleteUser(u.ID_User, u.Nama_Lengkap)}
                           aria-label={`Hapus akun ${u.Nama_Lengkap}`}
                           className="bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-bold px-2.5 py-1.5 rounded-lg flex items-center gap-1 cursor-pointer transition ml-auto"
@@ -838,6 +931,86 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                         >
                           Simpan Sandi
                         </button>
+                      </div>
+                    )}
+
+                    {!isAdmin && menuEditUserId === u.ID_User && (
+                      <div
+                        data-testid={`menu-perm-editor-${u.Username}`}
+                        className="rounded-xl bg-white border border-blue-200 p-3.5 space-y-3"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
+                          <span className="text-xs font-extrabold text-slate-900">
+                            Pilih Menu yang Tampil untuk {u.Nama_Lengkap} ({menuDrafts.length}/
+                            {MENU_PERMISSION_OPTIONS.length})
+                          </span>
+                          <div className="flex items-center gap-3 text-[11px] font-bold">
+                            <button
+                              type="button"
+                              onClick={() => setMenuDrafts([...DEFAULT_PEGAWAI_MENUS])}
+                              className="text-blue-900 hover:underline cursor-pointer"
+                            >
+                              Pilih Semua
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setMenuDrafts([])}
+                              className="text-slate-500 hover:underline cursor-pointer"
+                            >
+                              Hapus Semua
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                          {MENU_PERMISSION_OPTIONS.map((opt) => (
+                            <label
+                              key={opt.key}
+                              className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-2 text-[11px] text-slate-800 cursor-pointer"
+                            >
+                              <input
+                                type="checkbox"
+                                data-testid={`edit-menu-perm-${u.Username}-${opt.key}`}
+                                checked={menuDrafts.includes(opt.key)}
+                                onChange={() =>
+                                  setMenuDrafts((prev) => toggleMenuSelection(prev, opt.key))
+                                }
+                                className="mt-0.5 rounded"
+                              />
+                              <div>
+                                <span className="font-bold block leading-tight">{opt.label}</span>
+                                <span className="text-[10px] text-slate-500 leading-tight">
+                                  {opt.description}
+                                </span>
+                              </div>
+                            </label>
+                          ))}
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => setMenuEditUserId('')}
+                            className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer"
+                          >
+                            Batal
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`btn-save-menus-${u.Username}`}
+                            onClick={() => {
+                              void handlePatchUser(
+                                u.ID_User,
+                                { allowedMenus: menuDrafts },
+                                `Hak akses menu untuk ${u.Nama_Lengkap} disimpan (${menuDrafts.length} menu aktif).`,
+                              );
+                              setMenuEditUserId('');
+                            }}
+                            className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                          >
+                            Simpan Menu Akun
+                          </button>
+                        </div>
                       </div>
                     )}
                   </article>

@@ -6,6 +6,16 @@ export type JenisRhk = 'Utama' | 'Tambahan';
 
 export type StatusVerifikasi = 'Selesai' | 'Tercatat' | 'Disetujui';
 
+export type AppMenuKey =
+  | 'dashboard'
+  | 'rhk'
+  | 'input'
+  | 'laporan'
+  | 'layanan'
+  | 'supabase'
+  | 'pengaturan'
+  | 'drive_config';
+
 export interface UserProfile {
   ID_User: string;
   Username: string;
@@ -18,6 +28,9 @@ export interface UserProfile {
   Expires_At?: string; // YYYY-MM-DD
   Is_Active?: boolean;
   Paket_Sewa?: string;
+  Allowed_Menus?: AppMenuKey[];
+  Google_Drive_Links?: GoogleDriveTarget[];
+  Active_Drive_Id?: string;
   Nama_Penilai: string;
   NIP_Penilai: string;
   Jabatan_Penilai: string;
@@ -87,6 +100,8 @@ export interface GoogleDriveTarget {
   scheduleNote?: string;
   lastSentAt?: string;
   lastSentTitle?: string;
+  lastUploadedFileUrl?: string;
+  ownerUserId?: string;
 }
 
 export interface MasterRHK {

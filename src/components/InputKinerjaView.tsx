@@ -6,11 +6,12 @@ import {
   Clock,
   Lightbulb,
   MapPin,
-  RefreshCcw,
+  Pencil,
   Save,
   Trash2,
   Upload,
   Wand2,
+  X,
 } from 'lucide-react';
 import {
   InstansiSettings,
@@ -20,14 +21,13 @@ import {
   UserProfile,
 } from '../types/ekinerja';
 import {
+  buildEditableScheduleFromRealisasi,
   buildFallbackNarrative,
   computeEndTime,
   determineShift,
-  formatGeminiFriendlyError,
   formatTimeRangeDot,
   getLastEndTimeForDate,
   matchBestRhk,
-  parseTimeAndDurationFromAi,
   resolveNextActivitySchedule,
   SHIFT_DEFINITIONS,
 } from '../utils/ekinerjaLogic';
@@ -45,11 +45,14 @@ interface InputKinerjaViewProps {
   realisasiList: RealisasiKinerja[];
   settings: InstansiSettings;
   prefillDraft?: SelectedRecommendationPayload | null;
+  editingRealisasi?: RealisasiKinerja | null;
   onConsumePrefill?: () => void;
+  onCancelEdit?: () => void;
   onSaveSettings: (settings: InstansiSettings) => void;
   onSaveRealisasi: (
     payload: Omit<RealisasiKinerja, 'ID_Laporan' | 'Status_Verifikasi' | 'Catatan_Penilai'>,
   ) => void;
+  onUpdateRealisasi?: (idLaporan: string, patch: Partial<RealisasiKinerja>) => void;
   onNotify: (message: string, isError?: boolean) => void;
 }
 
@@ -61,9 +64,12 @@ export const InputKinerjaView: React.FC<InputKinerjaViewProps> = ({
   realisasiList,
   settings,
   prefillDraft,
+  editingRealisasi = null,
   onConsumePrefill,
+  onCancelEdit,
   onSaveSettings,
   onSaveRealisasi,
+  onUpdateRealisasi,
   onNotify,
 }) => {
   const myRhk = rhkList.filter((r) => r.ID_User === currentUser.ID_User);
@@ -84,9 +90,7 @@ export const InputKinerjaView: React.FC<InputKinerjaViewProps> = ({
   const [linkBukti, setLinkBukti] = useState('');
   const [deskripsi, setDeskripsi] = useState('');
   const [photoBase64, setPhotoBase64] = useState('');
-  const [aiLoading, setAiLoading] = useState(false);
-  const [aiStatusMessage, setAiStatusMessage] = useState<string | null>(null);
-  const [aiErrorMessage, setAiErrorMessage] = useState<string | null>(null);
+  const [templateStatusMessage, setTemplateStatusMessage] = useState<string | null>(null);
   const [showCameraModal, setShowCameraModal] = useState(false);
   const [showRecommendationsDrawer, setShowRecommendationsDrawer] = useState(false);
 
@@ -95,6 +99,25 @@ export const InputKinerjaView: React.FC<InputKinerjaViewProps> = ({
       setSelectedRhkId(myRhk[0].ID_RHK);
     }
   }, [myRhk, selectedRhkId]);
+
+  useEffect(() => {
+    if (!editingRealisasi) return;
+    const sched = buildEditableScheduleFromRealisasi(editingRealisasi);
+    manualStartRef.current = true;
+    setSelectedRhkId(editingRealisasi.ID_RHK);
+    setTanggal(editingRealisasi.Tanggal);
+    setJamMulai(sched.startTime);
+    setDurasiMenit(sched.durationMinutes);
+    setShift(sched.shift);
+    setJudul(editingRealisasi.Judul_Kegiatan || '');
+    setDeskripsi(editingRealisasi.Deskripsi_AI || '');
+    setKuantitas(Number(editingRealisasi.Kuantitas_Realisasi) || 1);
+    setLinkBukti(editingRealisasi.Link_Bukti || '');
+    setPhotoBase64(editingRealisasi.Foto_Base64_Atau_URL || '');
+    setTemplateStatusMessage(
+      'Mode edit kegiatan tersimpan aktif. Sesuaikan isian lalu klik "Simpan Perubahan Kegiatan".',
+    );
+  }, [editingRealisasi]);
 
   const applyRecommendationDraft = (draft: SelectedRecommendationPayload) => {
     if (draft.rhkId && myRhk.some((r) => r.ID_RHK === draft.rhkId)) {
@@ -112,8 +135,9 @@ export const InputKinerjaView: React.FC<InputKinerjaViewProps> = ({
       preferredShift: draft.shift,
     });
     setJamMulai(resolved.startTime);
-    setAiErrorMessage(null);
-    setAiStatusMessage('Rekomendasi kegiatan keasramaan Sekolah Rakyat siap disesuaikan atau langsung disimpan.');
+    setTemplateStatusMessage(
+      'Rekomendasi kegiatan keasramaan Sekolah Rakyat siap disesuaikan atau langsung disimpan.',
+    );
   };
 
   useEffect(() => {
@@ -124,7 +148,7 @@ export const InputKinerjaView: React.FC<InputKinerjaViewProps> = ({
 
   // Keep continuous start time synced when activities are added/deleted or date changes
   useEffect(() => {
-    if (manualStartRef.current) return;
+    if (manualStartRef.current || editingRealisasi) return;
     const resolved = resolveNextActivitySchedule({
       realisasiList,
       userId: currentUser.ID_User,
@@ -132,7 +156,7 @@ export const InputKinerjaView: React.FC<InputKinerjaViewProps> = ({
     });
     setJamMulai(resolved.startTime);
     setShift(resolved.shift);
-  }, [realisasiList, currentUser.ID_User, tanggal]);
+  }, [realisasiList, currentUser.ID_User, tanggal, editingRealisasi]);
 
   const activeRhk = myRhk.find((r) => r.ID_RHK === selectedRhkId);
   const computedEndTime = computeEndTime(jamMulai, durasiMenit);
@@ -175,75 +199,6 @@ export const InputKinerjaView: React.FC<InputKinerjaViewProps> = ({
     }
   };
 
-  const runServerAi = async (customPhoto?: string) => {
-    const activePhoto = customPhoto !== undefined ? customPhoto : photoBase64;
-    const cleanKeyword = judul.trim();
-
-    if (!activePhoto && !cleanKeyword) {
-      onNotify('Unggah foto bukti atau masukkan kata kunci kegiatan terlebih dahulu.', true);
-      return;
-    }
-
-    setAiLoading(true);
-    setAiErrorMessage(null);
-    setAiStatusMessage('Menghubungi layanan AI untuk menyusun narasi akademis dan memetakan RHK...');
-
-    try {
-      const rhkPayload = myRhk.map((r) => ({
-        ID_RHK: r.ID_RHK,
-        Rencana_Hasil_Kerja: r.Rencana_Hasil_Kerja,
-        Rencana_Aksi: r.Rencana_Aksi,
-      }));
-
-      const endpoint = activePhoto ? '/api/ai/analyze-evidence' : '/api/ai/generate-narasi';
-      const body = activePhoto
-        ? { imageDataUrl: activePhoto, keywordHint: cleanKeyword, rhkList: rhkPayload }
-        : { keyword: cleanKeyword, rhkList: rhkPayload };
-
-      const response = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-
-      const result = await response.json();
-      if (!response.ok || !result.success) {
-        throw new Error(result.message || 'Layanan AI server tidak dapat merespons.');
-      }
-
-      const d = result.data || {};
-      if (d.id_rhk && myRhk.some((r) => r.ID_RHK === d.id_rhk)) {
-        setSelectedRhkId(d.id_rhk);
-      }
-      if (d.judul && !cleanKeyword) setJudul(d.judul);
-      if (d.tanggal) setTanggal(d.tanggal);
-      if (d.jam) {
-        const parsedTime = parseTimeAndDurationFromAi(d.jam);
-        if (parsedTime) {
-          setJamMulai(parsedTime.startTime);
-          setDurasiMenit(parsedTime.durationMinutes);
-          if (!d.shift) setShift(determineShift(parsedTime.startTime));
-        }
-      }
-      if (d.shift && ['Pagi', 'Siang', 'Malam'].includes(d.shift)) {
-        setShift(d.shift as ShiftKerja);
-      }
-      if (d.kuantitas) setKuantitas(Number(d.kuantitas));
-      if (d.deskripsi) setDeskripsi(d.deskripsi);
-
-      setAiStatusMessage('RHK, Rencana Aksi, dan narasi laporan akademis berhasil disusun oleh AI.');
-      onNotify('Asisten AI otomatis menyusun narasi kegiatan Anda.');
-    } catch (err) {
-      const rawMsg = err instanceof Error ? err.message : 'Gagal menghubungi layanan AI.';
-      const friendly = formatGeminiFriendlyError(rawMsg).userMessage;
-      setAiStatusMessage(null);
-      setAiErrorMessage(friendly);
-      onNotify(friendly, true);
-    } finally {
-      setAiLoading(false);
-    }
-  };
-
   const applyLocalTemplate = () => {
     const cleanKeyword = judul.trim() || 'Pelaksanaan Kegiatan Kedinasan';
     const matched = matchBestRhk(cleanKeyword, myRhk);
@@ -251,9 +206,8 @@ export const InputKinerjaView: React.FC<InputKinerjaViewProps> = ({
     if (!judul.trim()) setJudul(cleanKeyword);
     setShift(determineShift(jamMulai));
     setDeskripsi(buildFallbackNarrative(cleanKeyword, matched));
-    setAiErrorMessage(null);
-    setAiStatusMessage('RHK dicocokkan dan narasi disusun menggunakan templat akademis lokal.');
-    onNotify('Narasi templat formal lokal diterapkan.');
+    setTemplateStatusMessage('RHK dicocokkan dan narasi formal disusun menggunakan Templat Formal.');
+    onNotify('Narasi Templat Formal berhasil diterapkan.');
   };
 
   const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -266,16 +220,20 @@ export const InputKinerjaView: React.FC<InputKinerjaViewProps> = ({
       const img = new Image();
       img.onload = () => {
         const canvas = document.createElement('canvas');
-        const MAX_WIDTH = 900;
-        const scale = Math.min(1, MAX_WIDTH / img.width);
-        canvas.width = Math.round(img.width * scale);
-        canvas.height = Math.round(img.height * scale);
+        const maxSide = 960;
+        const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
         const ctx = canvas.getContext('2d');
         if (ctx) {
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          const compressed = canvas.toDataURL('image/jpeg', 0.78);
+          const compressed = canvas.toDataURL('image/jpeg', 0.84);
           setPhotoBase64(compressed);
-          void runServerAi(compressed);
+          if (!deskripsi.trim() && judul.trim()) {
+            const matched = matchBestRhk(judul.trim(), myRhk);
+            setDeskripsi(buildFallbackNarrative(judul.trim(), matched || activeRhk || null));
+          }
+          onNotify('Foto bukti kegiatan siap dilampirkan.');
         }
       };
       if (typeof ev.target?.result === 'string') {
@@ -333,10 +291,11 @@ export const InputKinerjaView: React.FC<InputKinerjaViewProps> = ({
 
   const handleCameraCaptureComplete = (stampedDataUrl: string) => {
     setPhotoBase64(stampedDataUrl);
-    onNotify('Foto realtime dengan geotag & logo berhasil diambil.');
-    if (judul.trim()) {
-      void runServerAi(stampedDataUrl);
+    if (!deskripsi.trim() && judul.trim()) {
+      const matched = matchBestRhk(judul.trim(), myRhk);
+      setDeskripsi(buildFallbackNarrative(judul.trim(), matched || activeRhk || null));
     }
+    onNotify('Foto realtime dengan geotag & logo berhasil diambil.');
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -346,7 +305,7 @@ export const InputKinerjaView: React.FC<InputKinerjaViewProps> = ({
       return;
     }
 
-    onSaveRealisasi({
+    const payload = {
       ID_User: currentUser.ID_User,
       ID_RHK: selectedRhkId,
       Tanggal: tanggal,
@@ -357,7 +316,14 @@ export const InputKinerjaView: React.FC<InputKinerjaViewProps> = ({
       Kuantitas_Realisasi: Number(kuantitas),
       Link_Bukti: linkBukti.trim(),
       Foto_Base64_Atau_URL: photoBase64,
-    });
+    };
+
+    if (editingRealisasi && onUpdateRealisasi) {
+      onUpdateRealisasi(editingRealisasi.ID_Laporan, payload);
+      return;
+    }
+
+    onSaveRealisasi(payload);
 
     const nextSuggestedStart = computedEndTime;
     manualStartRef.current = false;
@@ -367,21 +333,59 @@ export const InputKinerjaView: React.FC<InputKinerjaViewProps> = ({
     setDeskripsi('');
     setLinkBukti('');
     setPhotoBase64('');
-    setAiStatusMessage(null);
-    setAiErrorMessage(null);
+    setTemplateStatusMessage(null);
     onNotify('Kegiatan berhasil dicatat secara berurutan dan langsung masuk ke laporan.');
   };
 
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="text-xl sm:text-2xl font-extrabold text-slate-900">
-          Catat Kinerja Harian &amp; Bukti Pelaksanaan
-        </h2>
-        <p className="text-sm text-slate-500 mt-1">
-          Setiap unggahan terekap secara berurutan dan berkelanjutan untuk memenuhi standar 8 jam kerja harian lintas RHK.
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 className="text-xl sm:text-2xl font-extrabold text-slate-900">
+            {editingRealisasi
+              ? 'Edit Laporan Kegiatan Tersimpan'
+              : 'Catat Kinerja Harian & Bukti Pelaksanaan'}
+          </h2>
+          <p className="text-sm text-slate-500 mt-1">
+            Setiap unggahan terekap secara berurutan dan berkelanjutan untuk memenuhi standar 8 jam kerja harian lintas RHK.
+          </p>
+        </div>
+        {editingRealisasi && onCancelEdit && (
+          <button
+            type="button"
+            data-testid="btn-cancel-edit-top"
+            onClick={onCancelEdit}
+            className="px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 inline-flex items-center gap-1.5 self-start shrink-0 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Batal Edit</span>
+          </button>
+        )}
       </div>
+
+      {editingRealisasi && (
+        <div
+          data-testid="edit-realisasi-banner"
+          className="rounded-2xl bg-blue-50 border border-blue-200 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-blue-950"
+        >
+          <div className="flex items-center gap-2 font-bold">
+            <Pencil className="w-4 h-4 text-blue-900 shrink-0" aria-hidden="true" />
+            <span>
+              Sedang Mengedit Laporan: &quot;{editingRealisasi.Judul_Kegiatan}&quot; (
+              {editingRealisasi.Tanggal})
+            </span>
+          </div>
+          {onCancelEdit && (
+            <button
+              type="button"
+              onClick={onCancelEdit}
+              className="text-xs font-bold text-blue-900 hover:underline self-start sm:self-auto cursor-pointer"
+            >
+              Kembali tanpa menyimpan
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Pemantauan 8 Jam Hari Dipilih */}
       <DailyWorkBanner
@@ -446,7 +450,7 @@ export const InputKinerjaView: React.FC<InputKinerjaViewProps> = ({
                 1. Foto Bukti &amp; Kata Kunci Kegiatan
               </h3>
               <p className="text-xs text-slate-600 mt-0.5">
-                Unggah foto atau ambil kamera realtime ber-geotag &amp; logo — sistem menyusun deskripsi baku secara akademis.
+                Unggah foto atau ambil kamera realtime ber-geotag &amp; logo — gunakan Templat Formal untuk menyusun deskripsi baku secara otomatis.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -490,51 +494,17 @@ export const InputKinerjaView: React.FC<InputKinerjaViewProps> = ({
             </div>
             <button
               type="button"
-              disabled={aiLoading}
-              onClick={() => void runServerAi()}
-              className="bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white font-bold px-4 py-2.5 rounded-xl text-xs sm:text-sm flex items-center justify-center gap-2 shrink-0 whitespace-nowrap cursor-pointer transition"
+              data-testid="btn-apply-formal-template"
+              onClick={applyLocalTemplate}
+              className="bg-blue-900 hover:bg-blue-800 text-white font-bold px-4 py-2.5 rounded-xl text-xs sm:text-sm flex items-center justify-center gap-2 shrink-0 whitespace-nowrap cursor-pointer transition"
             >
               <Wand2 className="w-4 h-4" aria-hidden="true" />
-              <span>{aiLoading ? 'Memproses AI...' : 'Proses AI Otomatis'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={applyLocalTemplate}
-              className="bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 font-bold px-4 py-2.5 rounded-xl text-xs sm:text-sm flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer transition"
-            >
               <span>Templat Formal</span>
             </button>
           </div>
 
-          {aiStatusMessage && (
-            <p className="text-xs font-semibold text-emerald-700">{aiStatusMessage}</p>
-          )}
-
-          {aiErrorMessage && (
-            <div
-              role="alert"
-              data-testid="ai-error-banner"
-              className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
-            >
-              <span className="leading-relaxed">{aiErrorMessage}</span>
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  disabled={aiLoading}
-                  onClick={() => void runServerAi()}
-                  className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold cursor-pointer"
-                >
-                  Coba Lagi AI
-                </button>
-                <button
-                  type="button"
-                  onClick={applyLocalTemplate}
-                  className="px-3 py-1.5 rounded-lg border border-blue-900 text-blue-900 hover:bg-blue-50 font-bold cursor-pointer"
-                >
-                  Gunakan Templat Lokal
-                </button>
-              </div>
-            </div>
+          {templateStatusMessage && (
+            <p className="text-xs font-semibold text-emerald-700">{templateStatusMessage}</p>
           )}
 
           {photoBase64 && (
@@ -543,10 +513,10 @@ export const InputKinerjaView: React.FC<InputKinerjaViewProps> = ({
                 src={photoBase64}
                 alt="Pratinjau foto bukti kegiatan"
                 referrerPolicy="no-referrer"
-                className="w-full sm:w-52 h-36 object-cover rounded-xl border border-slate-200 bg-white"
+                className="w-full sm:w-56 max-h-44 object-contain rounded-xl border border-slate-200 bg-slate-100"
               />
               <div className="flex-1 space-y-2 text-center sm:text-left">
-                <p className="text-xs font-bold text-slate-800">Foto bukti dukung siap dilampirkan.</p>
+                <p className="text-xs font-bold text-slate-800">Foto bukti dukung siap dilampirkan (geotag tampil utuh).</p>
                 <div className="flex flex-wrap justify-center sm:justify-start gap-2">
                   <button
                     type="button"
@@ -556,15 +526,6 @@ export const InputKinerjaView: React.FC<InputKinerjaViewProps> = ({
                   >
                     <MapPin className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Stempel Geotag + Logo</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={aiLoading}
-                    onClick={() => void runServerAi()}
-                    className="bg-white border border-slate-300 text-slate-800 hover:bg-slate-50 text-xs font-bold px-3.5 py-2 rounded-xl transition flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <RefreshCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Analisis Ulang AI</span>
                   </button>
                   <button
                     type="button"
@@ -791,14 +752,26 @@ export const InputKinerjaView: React.FC<InputKinerjaViewProps> = ({
           </div>
         </div>
 
-        <div>
+        <div className="flex flex-wrap items-center gap-3">
           <button
             type="submit"
+            data-testid="btn-submit-realisasi"
             className="w-full sm:w-auto bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-7 py-3 rounded-xl text-sm transition flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
           >
             <Save className="w-4 h-4" aria-hidden="true" />
-            <span>Simpan Kegiatan Berurutan</span>
+            <span>
+              {editingRealisasi ? 'Simpan Perubahan Kegiatan' : 'Simpan Kegiatan Berurutan'}
+            </span>
           </button>
+          {editingRealisasi && onCancelEdit && (
+            <button
+              type="button"
+              onClick={onCancelEdit}
+              className="w-full sm:w-auto bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 font-bold px-5 py-3 rounded-xl text-sm transition cursor-pointer"
+            >
+              Batal Edit
+            </button>
+          )}
         </div>
       </form>
 

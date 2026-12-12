@@ -303,12 +303,18 @@ export const CameraGeotagModal: React.FC<CameraGeotagModalProps> = ({
 
   const handleCaptureLive = async () => {
     if (!videoRef.current || !cameraReady) return;
+    const vw = videoRef.current.videoWidth;
+    const vh = videoRef.current.videoHeight;
+    if (!vw || !vh) {
+      onNotify('Kamera belum siap menghasilkan gambar. Tunggu sesaat lalu coba lagi.', true);
+      return;
+    }
     setCapturing(true);
     try {
-      const vw = videoRef.current.videoWidth || 960;
-      const vh = videoRef.current.videoHeight || 540;
-      const targetW = Math.min(960, vw);
-      const targetH = Math.round((vh / vw) * targetW);
+      const maxSide = 960;
+      const ratio = Math.min(1, maxSide / Math.max(vw, vh));
+      const targetW = Math.max(1, Math.round(vw * ratio));
+      const targetH = Math.max(1, Math.round(vh * ratio));
       const stamped = await renderGeotagOnCanvas(videoRef.current, targetW, targetH, stampOptions);
       onCaptureComplete(stamped);
       onClose();
@@ -329,8 +335,14 @@ export const CameraGeotagModal: React.FC<CameraGeotagModalProps> = ({
       const img = new Image();
       img.onload = async () => {
         try {
-          const targetW = Math.min(960, img.width);
-          const targetH = Math.round((img.height / img.width) * targetW);
+          if (!img.width || !img.height) {
+            onNotify('Ukuran foto tidak valid.', true);
+            return;
+          }
+          const maxSide = 960;
+          const ratio = Math.min(1, maxSide / Math.max(img.width, img.height));
+          const targetW = Math.max(1, Math.round(img.width * ratio));
+          const targetH = Math.max(1, Math.round(img.height * ratio));
           const stamped = await renderGeotagOnCanvas(img, targetW, targetH, stampOptions);
           onCaptureComplete(stamped);
           onClose();
@@ -543,7 +555,7 @@ export const CameraGeotagModal: React.FC<CameraGeotagModalProps> = ({
                   setCameraReady(true);
                 }
               }}
-              className={`w-full h-full object-cover ${cameraReady ? 'block' : 'hidden'}`}
+              className={`w-full h-full object-contain bg-slate-950 ${cameraReady ? 'block' : 'hidden'}`}
             />
 
             {!cameraReady && (
