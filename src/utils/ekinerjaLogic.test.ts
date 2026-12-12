@@ -13,6 +13,7 @@ import {
   buildMergedSettingsDriveLinks,
   buildProgressiveCameraConstraints,
   buildRhkExportRows,
+  buildScopedUserBackupPayload,
   calculatePackageInvoicePricing,
   canAccessMenu,
   checkAccountSubscriptionStatus,
@@ -24,6 +25,7 @@ import {
   computeRhkProgress,
   determineShift,
   extractGoogleDriveFolderId,
+  extractUserScopedSettings,
   formatFinalReportTitle,
   formatGeminiFriendlyError,
   formatPeriodeBulanTahun,
@@ -32,9 +34,11 @@ import {
   formatTimeRangeDot,
   generateInvoiceNumber,
   getEffectiveUserDriveLinks,
+  getEffectiveUserSettings,
   getFirstAllowedTab,
   getPaperDimensionsMm,
   getShiftDefaultStartTime,
+  isSessionIdleExpired,
   maskSupabaseHost,
   matchBestRhk,
   MENU_PERMISSION_OPTIONS,
@@ -47,6 +51,8 @@ import {
   prepareSupabaseUserRows,
   resolveNextActivitySchedule,
   sanitizeAllowedMenus,
+  sanitizeUserSettings,
+  SESSION_IDLE_TIMEOUT_MS,
   sortRealisasiSequentially,
   summarizeUserBills,
   SUPABASE_RLS_FIX_SQL,
@@ -1020,6 +1026,168 @@ test('buildEditableScheduleFromRealisasi extracts startTime and duration from sa
   assert.equal(sched.durationMinutes, 90);
   assert.equal(sched.shift, 'Pagi');
 });
+
+test('getEffectiveUserSettings isolates Kop Surat, logos, paper, and geotag strictly per user', () => {
+  const globalSettings = {
+    NAMA_INSTANSI: 'DINAS PENDIDIKAN PUSAT (GLOBAL)',
+    ALAMAT_KOP: 'Jl. Global No. 1',
+    JUDUL_LAPORAN: 'LAPORAN GLOBAL',
+    LOGO_KIRI_BASE64: 'data:image/png;base64,GLOBAL_LOGO_KIRI',
+    LOGO_KANAN_BASE64: 'data:image/png;base64,GLOBAL_LOGO_KANAN',
+    TEMPAT_TTD: 'Jakarta Pusat',
+    PAPER_SIZE: 'A4' as const,
+    PAPER_ORIENTATION: 'portrait' as const,
+    PAPER_MARGIN_MM: 15,
+    GEOTAG_LOGO_BASE64: 'data:image/png;base64,GLOBAL_GEOTAG',
+    GEOTAG_LABEL: 'Label Global',
+    GEOTAG_POSITION: 'bottom-left' as const,
+    GEOTAG_SHOW_LOGO: true,
+    GEOTAG_SHOW_COORDS: true,
+    GEOTAG_SHOW_TIMESTAMP: true,
+    OFFICE_CONTACT_NAME: 'Office Resmi',
+    MONTHLY_PRICE_IDR: 50000,
+    GOOGLE_DRIVE_LINKS: [],
+    ACTIVE_DRIVE_ID: '',
+  };
+
+  const userA = {
+    ID_User: 'USR-A',
+    Role: 'Pegawai' as const,
+    Unit_Kerja: 'Sekolah A Bandung',
+    User_Settings: extractUserScopedSettings({
+      ...globalSettings,
+      NAMA_INSTANSI: 'KOP SURAT KHUSUS USER A',
+      ALAMAT_KOP: 'Jl. User A No. 99',
+      LOGO_KIRI_BASE64: 'data:image/png;base64,LOGO_A',
+      PAPER_SIZE: 'F4',
+      TEMPAT_TTD: 'Bandung',
+    }),
+  };
+
+  const userB = {
+    ID_User: 'USR-B',
+    Role: 'Pegawai' as const,
+    Unit_Kerja: 'Sekolah B Garut',
+  };
+
+  const effA = getEffectiveUserSettings(userA, globalSettings);
+  assert.equal(effA.NAMA_INSTANSI, 'KOP SURAT KHUSUS USER A');
+  assert.equal(effA.LOGO_KIRI_BASE64, 'data:image/png;base64,LOGO_A');
+  assert.equal(effA.PAPER_SIZE, 'F4');
+  assert.equal(effA.OFFICE_CONTACT_NAME, 'Office Resmi');
+
+  // User B must never inherit User A's or Admin's customized Kop Surat / Logos
+  const effB = getEffectiveUserSettings(userB, globalSettings);
+  assert.equal(effB.NAMA_INSTANSI, 'SEKOLAH B GARUT');
+  assert.equal(effB.LOGO_KIRI_BASE64, '');
+  assert.equal(effB.LOGO_KANAN_BASE64, '');
+  assert.equal(effB.PAPER_SIZE, 'A4');
+  assert.equal(effB.GEOTAG_LABEL, 'Sekolah B Garut');
+  assert.equal(effB.OFFICE_CONTACT_NAME, 'Office Resmi');
+
+  assert.equal(sanitizeUserSettings('{"NAMA_INSTANSI":"KOP JSON"}')?.NAMA_INSTANSI, 'KOP JSON');
+});
+
+test('isSessionIdleExpired triggers after 3 minutes of inactivity and preserves active sessions before 3 minutes', () => {
+  assert.equal(SESSION_IDLE_TIMEOUT_MS, 180000);
+  const base = 1_700_000_000_000;
+  assert.equal(isSessionIdleExpired(base, base + 179_999), false);
+  assert.equal(isSessionIdleExpired(base, base + 180_000), true);
+  assert.equal(isSessionIdleExpired(base, base + 240_000), true);
+  assert.equal(isSessionIdleExpired(0, base + 240_000), false);
+});
+
+test('buildScopedUserBackupPayload isolates a single user backup and schema.sql defines user_settings', () => {
+  const backup = buildScopedUserBackupPayload(
+    {
+      users: [
+        {
+          ID_User: 'USR-002',
+          Username: 'pegawai1',
+          Nama_Lengkap: 'Pegawai Satu',
+          NIP: '111',
+          Jabatan: 'Wali Asuh',
+          Unit_Kerja: 'Unit Satu',
+          Role: 'Pegawai',
+          User_Settings: { NAMA_INSTANSI: 'KOP UNIT SATU' },
+          Nama_Penilai: '',
+          NIP_Penilai: '',
+          Jabatan_Penilai: '',
+        },
+        {
+          ID_User: 'USR-003',
+          Username: 'pegawai2',
+          Nama_Lengkap: 'Pegawai Dua',
+          NIP: '222',
+          Jabatan: 'Staf',
+          Unit_Kerja: 'Unit Dua',
+          Role: 'Pegawai',
+          Nama_Penilai: '',
+          NIP_Penilai: '',
+          Jabatan_Penilai: '',
+        },
+      ],
+      rhk: sampleRhk,
+      realisasi: [],
+      attachments: [
+        {
+          ID_Lampiran: 'ATT-1',
+          ID_User: 'USR-002',
+          ID_RHK: 'RHK-001',
+          Tanggal: '2026-12-10',
+          File_Name: 'bukti.pdf',
+          File_Type: 'pdf',
+          Mime_Type: 'application/pdf',
+          Ringkasan_Akademis: 'Ringkasan',
+          Temuan_Utama: [],
+          Rekomendasi: '',
+          Preview_Data_URL: 'data:application/pdf;base64,AAA',
+          Created_At: '2026-12-10T00:00:00Z',
+        },
+        {
+          ID_Lampiran: 'ATT-2',
+          ID_User: 'USR-003',
+          ID_RHK: 'RHK-999',
+          Tanggal: '2026-12-10',
+          File_Name: 'rahasia.pdf',
+          File_Type: 'pdf',
+          Mime_Type: 'application/pdf',
+          Ringkasan_Akademis: 'Rahasia',
+          Temuan_Utama: [],
+          Rekomendasi: '',
+          Preview_Data_URL: 'data:application/pdf;base64,BBB',
+          Created_At: '2026-12-10T00:00:00Z',
+        },
+      ],
+      finalizedReports: [],
+      orders: [],
+      messages: [],
+      settings: {
+        NAMA_INSTANSI: 'GLOBAL',
+        ALAMAT_KOP: 'Alamat',
+        JUDUL_LAPORAN: 'Judul',
+        LOGO_KIRI_BASE64: '',
+        LOGO_KANAN_BASE64: '',
+        TEMPAT_TTD: 'Bandung',
+        PAPER_SIZE: 'A4',
+        PAPER_ORIENTATION: 'portrait',
+        PAPER_MARGIN_MM: 15,
+      },
+    },
+    'USR-002',
+  );
+
+  assert.equal(backup.users.length, 1);
+  assert.equal(backup.users[0].ID_User, 'USR-002');
+  assert.equal(backup.attachments.length, 1);
+  assert.equal(backup.attachments[0].ID_Lampiran, 'ATT-1');
+  assert.equal(backup.settings.NAMA_INSTANSI, 'KOP UNIT SATU');
+
+  const schemaText = fs.readFileSync(path.resolve(process.cwd(), 'supabase', 'schema.sql'), 'utf8');
+  assert.match(schemaText, /user_settings\s+JSONB\s+NOT NULL\s+DEFAULT/i);
+  assert.match(schemaText, /ADD COLUMN IF NOT EXISTS user_settings JSONB/i);
+});
+
 
 
 

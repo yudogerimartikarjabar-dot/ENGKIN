@@ -1,11 +1,17 @@
 import crypto from 'crypto';
 import type { Request, Response, NextFunction } from 'express';
-import type { AppMenuKey, GoogleDriveTarget, UserProfile } from '../types/ekinerja.ts';
+import type {
+  AppMenuKey,
+  GoogleDriveTarget,
+  UserInstansiSettings,
+  UserProfile,
+} from '../types/ekinerja.ts';
 import { INITIAL_EKINERJA_DB } from '../utils/seedData.ts';
 import {
   addMonthsToIsoDate,
   checkAccountSubscriptionStatus,
   sanitizeAllowedMenus,
+  sanitizeUserSettings,
 } from '../utils/ekinerjaLogic.ts';
 
 const SESSION_SECRET =
@@ -97,6 +103,108 @@ export function verifySessionToken(
   } catch {
     return null;
   }
+}
+
+export const SESSION_COOKIE_NAME = 'ekinerja_session';
+
+export function parseCookieHeader(cookieHeader?: string): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (!cookieHeader) return result;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const rawVal = part.slice(idx + 1).trim();
+    if (!key) continue;
+    try {
+      result[key] = decodeURIComponent(rawVal);
+    } catch {
+      result[key] = rawVal;
+    }
+  }
+  return result;
+}
+
+export function isHttpsRequest(req: Request): boolean {
+  if (req.secure) return true;
+  const protoHeader = req.headers['x-forwarded-proto'];
+  if (typeof protoHeader === 'string') {
+    const first = protoHeader.split(',')[0]?.trim().toLowerCase();
+    if (first === 'https') return true;
+  }
+  return false;
+}
+
+export function setSessionCookie(req: Request, res: Response, token: string): void {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'HttpOnly',
+    'Path=/',
+    'Max-Age=86400',
+  ];
+  if (isHttpsRequest(req)) {
+    parts.push('SameSite=None', 'Secure', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+export function clearSessionCookie(req: Request, res: Response): void {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=`,
+    'HttpOnly',
+    'Path=/',
+    'Max-Age=0',
+    'Expires=Thu, 01 Jan 1970 00:00:00 GMT',
+  ];
+  if (isHttpsRequest(req)) {
+    parts.push('SameSite=None', 'Secure', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+export function extractSessionTokenFromRequest(
+  req: Request,
+  allowCookieFallback = true,
+): string | null {
+  const header = req.headers.authorization;
+  if (header && header.startsWith('Bearer ')) {
+    const token = header.slice('Bearer '.length).trim();
+    if (token) return token;
+  }
+  if (allowCookieFallback) {
+    const cookies = parseCookieHeader(req.headers.cookie);
+    const cookieToken = cookies[SESSION_COOKIE_NAME];
+    if (cookieToken) return cookieToken.trim();
+  }
+  return null;
+}
+
+export function hydrateSingleAuthUser(profile: UserProfile): UserProfile {
+  ensureInitialSeedUsers();
+  const key = (profile.Username || profile.ID_User).trim().toLowerCase();
+  const existing = findUserById(profile.ID_User) || memoryUsers.get(key);
+  const nextProfile: UserProfile = {
+    ...existing?.profile,
+    ...profile,
+    User_Settings:
+      profile.User_Settings !== undefined
+        ? sanitizeUserSettings(profile.User_Settings)
+        : existing?.profile?.User_Settings,
+  };
+  for (const [oldKey, rec] of memoryUsers.entries()) {
+    if (rec.profile.ID_User === profile.ID_User && oldKey !== key) {
+      memoryUsers.delete(oldKey);
+    }
+  }
+  memoryUsers.set(key, {
+    profile: nextProfile,
+    passwordHash: existing?.passwordHash || '',
+  });
+  return nextProfile;
 }
 
 export function hasConfiguredAdmin(): boolean {
@@ -269,6 +377,7 @@ export function updateManagedUser(
     allowedMenus?: AppMenuKey[] | null;
     googleDriveLinks?: GoogleDriveTarget[];
     activeDriveId?: string;
+    userSettings?: UserInstansiSettings | null;
     newPassword?: string;
   },
 ): { profile: UserProfile; passwordHash?: string } {
@@ -315,6 +424,12 @@ export function updateManagedUser(
       patch.activeDriveId !== undefined
         ? patch.activeDriveId
         : existing.profile.Active_Drive_Id,
+    User_Settings:
+      patch.userSettings === null
+        ? undefined
+        : patch.userSettings !== undefined
+          ? sanitizeUserSettings(patch.userSettings)
+          : existing.profile.User_Settings,
   };
 
   const nextHash =

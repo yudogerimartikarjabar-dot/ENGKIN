@@ -18,18 +18,23 @@ import {
 } from './db/supabaseServer.ts';
 import {
   bootstrapFirstAdmin,
+  clearSessionCookie,
   createManagedUser,
   deleteManagedUser,
+  extractSessionTokenFromRequest,
   findUserById,
   findUserByUsername,
   hasConfiguredAdmin,
+  hydrateAuthUsersFromList,
   listAllUsers,
   requireAdminSession,
   requireAuthSession,
   setAuthHydrator,
+  setSessionCookie,
   signSessionToken,
   updateManagedUser,
   verifyPasswordScrypt,
+  verifySessionToken,
   type AuthedRequest,
 } from './db/authServer.ts';
 import {
@@ -39,6 +44,7 @@ import {
   createOrderInvoice,
   createPublicSupportMessage,
   getServerMonthlyPriceIdr,
+  hydrateBillingFromSupabase,
   listAllMessages,
   listAllOrders,
   listMessagesForUser,
@@ -49,9 +55,12 @@ import {
 } from './db/billingServer.ts';
 import type { AppMenuKey, EkinerjaDatabase } from './types/ekinerja.ts';
 import {
+  buildBaselineUserInstansiSettings,
   checkAccountSubscriptionStatus,
   formatGeminiFriendlyError,
+  getEffectiveUserSettings,
 } from './utils/ekinerjaLogic.ts';
+import { INITIAL_EKINERJA_DB } from './utils/seedData.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -136,6 +145,7 @@ interface RhkCandidate {
 
 export function createApiApp(): express.Express {
   const app = express();
+  app.set('trust proxy', 1);
   app.use((_req, res, next) => {
     res.setHeader('Permissions-Policy', 'camera=*, geolocation=*');
     next();
@@ -196,6 +206,7 @@ export function createApiApp(): express.Express {
       const { profile } = bootstrapFirstAdmin(username || 'admin', password, namaLengkap);
       await upsertSingleUserToSupabase(profile);
       const token = signSessionToken(profile);
+      setSessionCookie(req, res, token);
       res.json({ success: true, user: profile, token });
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Gagal mengaktifkan akun Admin.';
@@ -231,11 +242,69 @@ export function createApiApp(): express.Express {
       }
 
       const token = signSessionToken(record.profile);
+      setSessionCookie(req, res, token);
       res.json({ success: true, user: record.profile, token });
     } catch (error) {
       console.error('Login error:', error);
       res.status(500).json({ success: false, message: 'Gagal memproses login.' });
     }
+  });
+
+  app.get('/api/auth/session', async (req, res) => {
+    try {
+      const token = extractSessionTokenFromRequest(req, true);
+      if (!token) {
+        res.json({ authenticated: false });
+        return;
+      }
+      const decoded = verifySessionToken(token);
+      if (!decoded) {
+        clearSessionCookie(req, res);
+        res.json({ authenticated: false });
+        return;
+      }
+      await tryHydrateFromSupabase('auth-session-restore');
+      const rec = findUserById(decoded.uid);
+      if (!rec) {
+        clearSessionCookie(req, res);
+        res.json({ authenticated: false });
+        return;
+      }
+      const sub = checkAccountSubscriptionStatus(rec.profile);
+      if (!sub.allowed) {
+        clearSessionCookie(req, res);
+        res.json({
+          authenticated: false,
+          code: sub.expired ? 'SUBSCRIPTION_EXPIRED' : 'ACCOUNT_DISABLED',
+        });
+        return;
+      }
+      const freshToken = signSessionToken(rec.profile);
+      setSessionCookie(req, res, freshToken);
+      res.json({ authenticated: true, user: rec.profile, token: freshToken });
+    } catch {
+      res.json({ authenticated: false });
+    }
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    const originHeader = req.headers.origin;
+    const hostHeader = (req.headers['x-forwarded-host'] || req.headers.host || '').toString().split(',')[0]?.trim();
+    const hasCustomHeader = req.headers['x-requested-with'] === 'XMLHttpRequest' || Boolean(req.headers.authorization);
+    let sameOrigin = !originHeader;
+    if (originHeader && hostHeader) {
+      try {
+        sameOrigin = new URL(originHeader).host === hostHeader;
+      } catch {
+        sameOrigin = false;
+      }
+    }
+    if (!sameOrigin && !hasCustomHeader) {
+      res.status(403).json({ success: false, message: 'Permintaan logout ditolak.' });
+      return;
+    }
+    clearSessionCookie(req, res);
+    res.json({ success: true });
   });
 
   app.get('/api/auth/me', requireAuthSession, (req: AuthedRequest, res) => {
@@ -323,28 +392,117 @@ export function createApiApp(): express.Express {
     role: 'Admin' | 'Pegawai',
   ): EkinerjaDatabase {
     if (role === 'Admin') return db;
-    const ownDriveLinks = (db.settings.GOOGLE_DRIVE_LINKS || []).filter(
-      (d) => d.ownerUserId === userId,
-    );
-    const activeDriveExists = ownDriveLinks.some((d) => d.id === db.settings.ACTIVE_DRIVE_ID);
+    const thisUser = db.users.find((u) => u.ID_User === userId);
+    const baseline = buildBaselineUserInstansiSettings(thisUser?.Unit_Kerja);
+    const ownDriveLinks = Array.isArray(thisUser?.Google_Drive_Links)
+      ? thisUser.Google_Drive_Links
+      : (db.settings.GOOGLE_DRIVE_LINKS || []).filter((d) => d.ownerUserId === userId);
+    const isolatedGlobalBase = {
+      ...db.settings,
+      ...baseline,
+      GOOGLE_DRIVE_LINKS: ownDriveLinks,
+      ACTIVE_DRIVE_ID: thisUser?.Active_Drive_Id || ownDriveLinks[0]?.id || '',
+    };
+    const effectiveSettings = getEffectiveUserSettings(thisUser, isolatedGlobalBase);
     return {
       ...db,
-      users: db.users.filter((u) => u.ID_User === userId),
+      users: thisUser ? [thisUser] : [],
       rhk: db.rhk.filter((r) => r.ID_User === userId),
       realisasi: db.realisasi.filter((l) => l.ID_User === userId),
       attachments: (db.attachments || []).filter((a) => a.ID_User === userId),
       finalizedReports: (db.finalizedReports || []).filter((f) => f.ID_User === userId),
       orders: (db.orders || []).filter((o) => o.ID_User === userId),
       messages: (db.messages || []).filter((m) => m.ID_User === userId),
-      settings: {
-        ...db.settings,
-        GOOGLE_DRIVE_LINKS: ownDriveLinks,
-        ACTIVE_DRIVE_ID: activeDriveExists
-          ? db.settings.ACTIVE_DRIVE_ID
-          : ownDriveLinks[0]?.id || '',
-      },
+      settings: effectiveSettings,
     };
   }
+
+  // Admin Full Workspace Backup & Restore Endpoints
+  app.get('/api/admin/backup/export', requireAdminSession, async (_req: AuthedRequest, res) => {
+    try {
+      let remoteDb: EkinerjaDatabase | null = null;
+      if (isSupabaseConfigured()) {
+        try {
+          remoteDb = await fetchSupabaseDatabase();
+        } catch {
+          remoteDb = null;
+        }
+      }
+      const fallbackDb: EkinerjaDatabase = {
+        ...structuredClone(INITIAL_EKINERJA_DB),
+        users: listAllUsers(),
+        orders: listAllOrders(),
+        messages: listAllMessages(),
+        settings: {
+          ...INITIAL_EKINERJA_DB.settings,
+          MONTHLY_PRICE_IDR: getServerMonthlyPriceIdr(),
+        },
+      };
+      const exportDb = remoteDb || fallbackDb;
+      res.json({
+        success: true,
+        source: remoteDb ? 'supabase' : 'server-memory',
+        exportedAt: new Date().toISOString(),
+        db: exportDb,
+      });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Gagal mengekspor cadangan lengkap.';
+      res.status(500).json({ success: false, message: msg });
+    }
+  });
+
+  app.post('/api/admin/backup/restore', requireAdminSession, async (req: AuthedRequest, res) => {
+    try {
+      const body = req.body as { db?: EkinerjaDatabase };
+      if (
+        !body?.db ||
+        !Array.isArray(body.db.users) ||
+        !Array.isArray(body.db.rhk) ||
+        !Array.isArray(body.db.realisasi) ||
+        !body.db.settings
+      ) {
+        res.status(400).json({ success: false, message: 'Format berkas cadangan tidak valid.' });
+        return;
+      }
+
+      const restoredDb: EkinerjaDatabase = {
+        ...body.db,
+        attachments: Array.isArray(body.db.attachments) ? body.db.attachments : [],
+        finalizedReports: Array.isArray(body.db.finalizedReports) ? body.db.finalizedReports : [],
+        orders: Array.isArray(body.db.orders) ? body.db.orders : [],
+        messages: Array.isArray(body.db.messages) ? body.db.messages : [],
+      };
+
+      hydrateAuthUsersFromList(restoredDb.users);
+      hydrateBillingFromSupabase({
+        orders: restoredDb.orders,
+        messages: restoredDb.messages,
+        monthlyPriceIdr: restoredDb.settings.MONTHLY_PRICE_IDR,
+      });
+
+      let supabaseSynced = false;
+      if (isSupabaseConfigured()) {
+        try {
+          await syncFullDatabaseToSupabase(restoredDb);
+          supabaseSynced = true;
+        } catch (err) {
+          if (!isSupabaseRlsError(err)) throw err;
+        }
+      }
+
+      res.json({
+        success: true,
+        supabaseSynced,
+        db: restoredDb,
+        message: supabaseSynced
+          ? 'Cadangan lengkap seluruh user & berkas berhasil dipulihkan dan disinkronkan ke Supabase.'
+          : 'Cadangan lengkap seluruh user & berkas berhasil dipulihkan ke server & workspace.',
+      });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Gagal memulihkan cadangan data.';
+      res.status(500).json({ success: false, message: msg });
+    }
+  });
 
   // Database Sync Endpoints (Supabase when configured)
   app.get('/api/db/state', requireAuthSession, async (req: AuthedRequest, res) => {

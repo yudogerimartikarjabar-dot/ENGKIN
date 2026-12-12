@@ -13,6 +13,7 @@ import {
   RealisasiKinerja,
   ShiftKerja,
   SupabaseTableSummary,
+  UserInstansiSettings,
   UserProfile,
 } from '../types/ekinerja';
 
@@ -1418,6 +1419,7 @@ export interface SupabaseUserUpsertRow {
   allowed_menus: AppMenuKey[] | null;
   google_drive_links: GoogleDriveTarget[];
   active_drive_id: string;
+  user_settings: UserInstansiSettings;
   updated_at: string;
 }
 
@@ -1475,6 +1477,8 @@ export function prepareSupabaseUserRows(params: {
           ? cu.Google_Drive_Links
           : sv.Google_Drive_Links,
         Active_Drive_Id: cu.Active_Drive_Id !== undefined ? cu.Active_Drive_Id : sv.Active_Drive_Id,
+        User_Settings:
+          cu.User_Settings !== undefined ? cu.User_Settings : sv.User_Settings,
       });
     } else {
       mergedById.set(cu.ID_User, { ...cu });
@@ -1501,6 +1505,7 @@ export function prepareSupabaseUserRows(params: {
     const memHash = params.getPasswordHash(targetId) || params.getPasswordHash(rawId) || '';
     const existingRemoteHash = remoteHashById.get(targetId) || '';
     const cleanAllowedMenus = sanitizeAllowedMenus(user.Allowed_Menus);
+    const cleanUserSettings = sanitizeUserSettings(user.User_Settings) || {};
     const candidateRow: SupabaseUserUpsertRow = {
       id_user: targetId,
       username: cleanUsername,
@@ -1517,6 +1522,7 @@ export function prepareSupabaseUserRows(params: {
       allowed_menus: cleanAllowedMenus ?? null,
       google_drive_links: Array.isArray(user.Google_Drive_Links) ? user.Google_Drive_Links : [],
       active_drive_id: String(user.Active_Drive_Id || ''),
+      user_settings: cleanUserSettings,
       updated_at: nowIso,
     };
 
@@ -1749,5 +1755,183 @@ export function buildEditableScheduleFromRealisasi(
     shift,
   };
 }
+
+export const SESSION_IDLE_TIMEOUT_MS = 3 * 60 * 1000;
+
+export function isSessionIdleExpired(
+  lastActivityMs: number,
+  nowMs = Date.now(),
+  timeoutMs = SESSION_IDLE_TIMEOUT_MS,
+): boolean {
+  if (!Number.isFinite(lastActivityMs) || lastActivityMs <= 0) return false;
+  return nowMs - lastActivityMs >= timeoutMs;
+}
+
+export function buildBaselineUserInstansiSettings(
+  unitKerja?: string,
+): Required<UserInstansiSettings> {
+  const cleanUnit = String(unitKerja || '').trim() || 'Instansi / Unit Kerja Pengguna';
+  return {
+    NAMA_INSTANSI: cleanUnit.toUpperCase(),
+    ALAMAT_KOP: 'Alamat Instansi / Email / Telepon',
+    JUDUL_LAPORAN: 'LAPORAN KINERJA HARIAN',
+    LOGO_KIRI_BASE64: '',
+    LOGO_KANAN_BASE64: '',
+    TEMPAT_TTD: 'Kabupaten Bandung',
+    PAPER_SIZE: 'A4',
+    PAPER_ORIENTATION: 'portrait',
+    PAPER_MARGIN_MM: 15,
+    GEOTAG_LOGO_BASE64: '',
+    GEOTAG_LABEL: cleanUnit,
+    GEOTAG_POSITION: 'bottom-left',
+    GEOTAG_SHOW_LOGO: true,
+    GEOTAG_SHOW_COORDS: true,
+    GEOTAG_SHOW_TIMESTAMP: true,
+  };
+}
+
+export function sanitizeUserSettings(raw: unknown): UserInstansiSettings | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  let obj: unknown = raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    try {
+      obj = JSON.parse(trimmed);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined;
+  const rec = obj as Record<string, unknown>;
+  const out: UserInstansiSettings = {};
+
+  if (typeof rec.NAMA_INSTANSI === 'string') out.NAMA_INSTANSI = rec.NAMA_INSTANSI;
+  if (typeof rec.ALAMAT_KOP === 'string') out.ALAMAT_KOP = rec.ALAMAT_KOP;
+  if (typeof rec.JUDUL_LAPORAN === 'string') out.JUDUL_LAPORAN = rec.JUDUL_LAPORAN;
+  if (typeof rec.LOGO_KIRI_BASE64 === 'string') out.LOGO_KIRI_BASE64 = rec.LOGO_KIRI_BASE64;
+  if (typeof rec.LOGO_KANAN_BASE64 === 'string') out.LOGO_KANAN_BASE64 = rec.LOGO_KANAN_BASE64;
+  if (typeof rec.TEMPAT_TTD === 'string') out.TEMPAT_TTD = rec.TEMPAT_TTD;
+  if (rec.PAPER_SIZE === 'A4' || rec.PAPER_SIZE === 'F4' || rec.PAPER_SIZE === 'Letter') {
+    out.PAPER_SIZE = rec.PAPER_SIZE;
+  }
+  if (rec.PAPER_ORIENTATION === 'portrait' || rec.PAPER_ORIENTATION === 'landscape') {
+    out.PAPER_ORIENTATION = rec.PAPER_ORIENTATION;
+  }
+  if (typeof rec.PAPER_MARGIN_MM === 'number' && Number.isFinite(rec.PAPER_MARGIN_MM)) {
+    out.PAPER_MARGIN_MM = rec.PAPER_MARGIN_MM;
+  }
+  if (typeof rec.GEOTAG_LOGO_BASE64 === 'string') out.GEOTAG_LOGO_BASE64 = rec.GEOTAG_LOGO_BASE64;
+  if (typeof rec.GEOTAG_LABEL === 'string') out.GEOTAG_LABEL = rec.GEOTAG_LABEL;
+  if (
+    rec.GEOTAG_POSITION === 'bottom-left' ||
+    rec.GEOTAG_POSITION === 'bottom-right' ||
+    rec.GEOTAG_POSITION === 'top-left' ||
+    rec.GEOTAG_POSITION === 'top-right'
+  ) {
+    out.GEOTAG_POSITION = rec.GEOTAG_POSITION;
+  }
+  if (typeof rec.GEOTAG_SHOW_LOGO === 'boolean') out.GEOTAG_SHOW_LOGO = rec.GEOTAG_SHOW_LOGO;
+  if (typeof rec.GEOTAG_SHOW_COORDS === 'boolean') out.GEOTAG_SHOW_COORDS = rec.GEOTAG_SHOW_COORDS;
+  if (typeof rec.GEOTAG_SHOW_TIMESTAMP === 'boolean') {
+    out.GEOTAG_SHOW_TIMESTAMP = rec.GEOTAG_SHOW_TIMESTAMP;
+  }
+
+  return Object.keys(out).length ? out : undefined;
+}
+
+export function extractUserScopedSettings(settings: InstansiSettings): UserInstansiSettings {
+  return {
+    NAMA_INSTANSI: settings.NAMA_INSTANSI,
+    ALAMAT_KOP: settings.ALAMAT_KOP,
+    JUDUL_LAPORAN: settings.JUDUL_LAPORAN,
+    LOGO_KIRI_BASE64: settings.LOGO_KIRI_BASE64 || '',
+    LOGO_KANAN_BASE64: settings.LOGO_KANAN_BASE64 || '',
+    TEMPAT_TTD: settings.TEMPAT_TTD,
+    PAPER_SIZE: settings.PAPER_SIZE || 'A4',
+    PAPER_ORIENTATION: settings.PAPER_ORIENTATION || 'portrait',
+    PAPER_MARGIN_MM: settings.PAPER_MARGIN_MM ?? 15,
+    GEOTAG_LOGO_BASE64: settings.GEOTAG_LOGO_BASE64 || '',
+    GEOTAG_LABEL: settings.GEOTAG_LABEL || '',
+    GEOTAG_POSITION: settings.GEOTAG_POSITION || 'bottom-left',
+    GEOTAG_SHOW_LOGO: settings.GEOTAG_SHOW_LOGO ?? true,
+    GEOTAG_SHOW_COORDS: settings.GEOTAG_SHOW_COORDS ?? true,
+    GEOTAG_SHOW_TIMESTAMP: settings.GEOTAG_SHOW_TIMESTAMP ?? true,
+  };
+}
+
+export function getEffectiveUserSettings(
+  user:
+    | Pick<UserProfile, 'ID_User' | 'Role' | 'Unit_Kerja' | 'User_Settings' | 'Google_Drive_Links' | 'Active_Drive_Id'>
+    | null
+    | undefined,
+  globalSettings: InstansiSettings,
+): InstansiSettings {
+  const baseline = buildBaselineUserInstansiSettings(user?.Unit_Kerja);
+  const { links: driveLinks, activeDriveId } = getEffectiveUserDriveLinks(user, globalSettings);
+  const personal = sanitizeUserSettings(user?.User_Settings);
+
+  if (!user) {
+    return {
+      ...globalSettings,
+      GOOGLE_DRIVE_LINKS: driveLinks,
+      ACTIVE_DRIVE_ID: activeDriveId,
+    };
+  }
+
+  if (user.Role === 'Admin') {
+    return {
+      ...globalSettings,
+      ...baseline,
+      ...(personal
+        ? personal
+        : {
+            NAMA_INSTANSI: globalSettings.NAMA_INSTANSI,
+            ALAMAT_KOP: globalSettings.ALAMAT_KOP,
+            JUDUL_LAPORAN: globalSettings.JUDUL_LAPORAN,
+            LOGO_KIRI_BASE64: globalSettings.LOGO_KIRI_BASE64,
+            LOGO_KANAN_BASE64: globalSettings.LOGO_KANAN_BASE64,
+            TEMPAT_TTD: globalSettings.TEMPAT_TTD,
+            PAPER_SIZE: globalSettings.PAPER_SIZE || 'A4',
+            PAPER_ORIENTATION: globalSettings.PAPER_ORIENTATION || 'portrait',
+            PAPER_MARGIN_MM: globalSettings.PAPER_MARGIN_MM ?? 15,
+            GEOTAG_LOGO_BASE64: globalSettings.GEOTAG_LOGO_BASE64 || '',
+            GEOTAG_LABEL: globalSettings.GEOTAG_LABEL || baseline.GEOTAG_LABEL,
+            GEOTAG_POSITION: globalSettings.GEOTAG_POSITION || 'bottom-left',
+            GEOTAG_SHOW_LOGO: globalSettings.GEOTAG_SHOW_LOGO ?? true,
+            GEOTAG_SHOW_COORDS: globalSettings.GEOTAG_SHOW_COORDS ?? true,
+            GEOTAG_SHOW_TIMESTAMP: globalSettings.GEOTAG_SHOW_TIMESTAMP ?? true,
+          }),
+      GOOGLE_DRIVE_LINKS: driveLinks,
+      ACTIVE_DRIVE_ID: activeDriveId,
+    };
+  }
+
+  return {
+    ...globalSettings,
+    ...baseline,
+    ...(personal || {}),
+    GOOGLE_DRIVE_LINKS: driveLinks,
+    ACTIVE_DRIVE_ID: activeDriveId,
+  };
+}
+
+export function buildScopedUserBackupPayload(
+  db: EkinerjaDatabase,
+  targetUserId: string,
+): EkinerjaDatabase {
+  const targetUser = db.users.find((u) => u.ID_User === targetUserId);
+  return {
+    users: targetUser ? [targetUser] : [],
+    rhk: db.rhk.filter((r) => r.ID_User === targetUserId),
+    realisasi: db.realisasi.filter((l) => l.ID_User === targetUserId),
+    attachments: (db.attachments || []).filter((a) => a.ID_User === targetUserId),
+    finalizedReports: (db.finalizedReports || []).filter((f) => f.ID_User === targetUserId),
+    orders: (db.orders || []).filter((o) => o.ID_User === targetUserId),
+    messages: (db.messages || []).filter((m) => m.ID_User === targetUserId),
+    settings: getEffectiveUserSettings(targetUser, db.settings),
+  };
+}
+
 
 

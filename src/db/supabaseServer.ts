@@ -14,6 +14,7 @@ import type {
   PaperSize,
   RealisasiKinerja,
   ShiftKerja,
+  UserInstansiSettings,
   UserProfile,
 } from '../types/ekinerja.ts';
 import { INITIAL_EKINERJA_DB } from '../utils/seedData.ts';
@@ -24,6 +25,7 @@ import {
   maskSupabaseHost,
   prepareSupabaseUserRows,
   sanitizeAllowedMenus,
+  sanitizeUserSettings,
   SUPABASE_SCHEMA_TABLES,
   type SupabaseUserUpsertRow,
 } from '../utils/ekinerjaLogic.ts';
@@ -31,6 +33,7 @@ import {
   findUserById,
   getUserPasswordHash,
   hydrateAuthUsersFromList,
+  hydrateSingleAuthUser,
   listAllUsers,
 } from './authServer.ts';
 import {
@@ -102,6 +105,7 @@ interface DbUserRow {
   allowed_menus?: AppMenuKey[] | string | null;
   google_drive_links?: GoogleDriveTarget[] | string | null;
   active_drive_id?: string | null;
+  user_settings?: UserInstansiSettings | string | null;
 }
 
 function parseJsonDriveLinks(raw: unknown): GoogleDriveTarget[] | undefined {
@@ -123,11 +127,17 @@ async function upsertUsersRowsSafe(client: SupabaseClient, rows: SupabaseUserUps
   const { error } = await client.from('ekinerja_users').upsert(rows);
   if (error && classifySupabaseSchemaColumnError(error.code, error.message)) {
     console.warn(
-      'Supabase ekinerja_users belum memiliki kolom allowed_menus/google_drive_links. Jalankan skrip SQL terbaru:',
+      'Supabase ekinerja_users belum memiliki kolom terbaru (allowed_menus/google_drive_links/user_settings). Jalankan skrip SQL terbaru:',
       error.message,
     );
     const coreRows = rows.map(
-      ({ allowed_menus: _am, google_drive_links: _gdl, active_drive_id: _adi, ...rest }) => rest,
+      ({
+        allowed_menus: _am,
+        google_drive_links: _gdl,
+        active_drive_id: _adi,
+        user_settings: _us,
+        ...rest
+      }) => rest,
     );
     const fallback = await client.from('ekinerja_users').upsert(coreRows);
     return fallback.error;
@@ -368,6 +378,7 @@ export async function seedSupabaseDatabase(client: SupabaseClient): Promise<Ekin
     Allowed_Menus: row.allowed_menus ?? undefined,
     Google_Drive_Links: row.google_drive_links,
     Active_Drive_Id: row.active_drive_id,
+    User_Settings: sanitizeUserSettings(row.user_settings),
     Nama_Penilai: '',
     NIP_Penilai: '',
     Jabatan_Penilai: '',
@@ -509,6 +520,7 @@ export async function fetchSupabaseDatabase(): Promise<EkinerjaDatabase | null> 
       Allowed_Menus: sanitizeAllowedMenus(u.allowed_menus),
       Google_Drive_Links: parseJsonDriveLinks(u.google_drive_links),
       Active_Drive_Id: u.active_drive_id || '',
+      User_Settings: sanitizeUserSettings(u.user_settings),
       Nama_Penilai: '',
       NIP_Penilai: '',
       Jabatan_Penilai: '',
@@ -971,6 +983,7 @@ export async function upsertSingleUserToSupabase(user: UserProfile): Promise<voi
     allowed_menus: sanitizeAllowedMenus(user.Allowed_Menus) ?? null,
     google_drive_links: Array.isArray(user.Google_Drive_Links) ? user.Google_Drive_Links : [],
     active_drive_id: String(user.Active_Drive_Id || ''),
+    user_settings: sanitizeUserSettings(user.User_Settings) || {},
     updated_at: new Date().toISOString(),
   };
   const error = await upsertUsersRowsSafe(client, [row]);
@@ -1015,6 +1028,9 @@ export async function syncScopedUserDataToSupabase(
         : Array.isArray(effectiveUser.Google_Drive_Links)
           ? effectiveUser.Google_Drive_Links
           : [];
+      const mergedUserSettings = sanitizeUserSettings(
+        dbUser?.User_Settings !== undefined ? dbUser.User_Settings : effectiveUser.User_Settings,
+      );
       const userRow: SupabaseUserUpsertRow = {
         id_user: idUser,
         username: cleanUsername || idUser.toLowerCase(),
@@ -1035,41 +1051,52 @@ export async function syncScopedUserDataToSupabase(
             ? dbUser.Active_Drive_Id
             : effectiveUser.Active_Drive_Id || '',
         ),
+        user_settings: mergedUserSettings || {},
         updated_at: new Date().toISOString(),
       };
+      hydrateSingleAuthUser({
+        ...effectiveUser,
+        Nama_Lengkap: userRow.nama_lengkap,
+        NIP: userRow.nip,
+        Jabatan: userRow.jabatan,
+        Unit_Kerja: userRow.unit_kerja,
+        Email: userRow.email,
+        Google_Drive_Links: userDriveLinks,
+        Active_Drive_Id: userRow.active_drive_id,
+        User_Settings: mergedUserSettings,
+      });
       const error = await upsertUsersRowsSafe(client, [userRow]);
       if (error) throw new Error('Gagal menyinkronkan profil pengguna ke Supabase.', { cause: error });
     }
 
-    const remoteSettingsRes = await client
-      .from('ekinerja_settings')
-      .select('google_drive_links, active_drive_id')
-      .eq('id', 'default')
-      .maybeSingle();
-    const remoteDriveLinks = !remoteSettingsRes.error
-      ? parseJsonDriveLinks(remoteSettingsRes.data?.google_drive_links) || []
-      : [];
-    const ownDriveLinks = Array.isArray(dbUser?.Google_Drive_Links)
-      ? dbUser.Google_Drive_Links
-      : (db.settings.GOOGLE_DRIVE_LINKS || []).filter((d) => d.ownerUserId === idUser);
-    const mergedDriveLinks = buildMergedSettingsDriveLinks(
-      idUser,
-      ownDriveLinks,
-      remoteDriveLinks,
-      effectiveUser?.Role === 'Admin',
-    );
+    if (effectiveUser?.Role === 'Admin') {
+      const remoteSettingsRes = await client
+        .from('ekinerja_settings')
+        .select('google_drive_links, active_drive_id')
+        .eq('id', 'default')
+        .maybeSingle();
+      const remoteDriveLinks = !remoteSettingsRes.error
+        ? parseJsonDriveLinks(remoteSettingsRes.data?.google_drive_links) || []
+        : [];
+      const ownDriveLinks = Array.isArray(dbUser?.Google_Drive_Links)
+        ? dbUser.Google_Drive_Links
+        : (db.settings.GOOGLE_DRIVE_LINKS || []).filter((d) => d.ownerUserId === idUser);
+      const mergedDriveLinks = buildMergedSettingsDriveLinks(
+        idUser,
+        ownDriveLinks,
+        remoteDriveLinks,
+        true,
+      );
 
-    const scopedSettings: InstansiSettings = {
-      ...db.settings,
-      GOOGLE_DRIVE_LINKS: mergedDriveLinks,
-      ACTIVE_DRIVE_ID:
-        effectiveUser?.Role === 'Admin'
-          ? db.settings.ACTIVE_DRIVE_ID
-          : String(remoteSettingsRes.data?.active_drive_id || db.settings.ACTIVE_DRIVE_ID || ''),
-      MONTHLY_PRICE_IDR: getServerMonthlyPriceIdr(),
-    };
-    const sErr = await upsertSettingsRowSafe(client, scopedSettings);
-    if (sErr) throw new Error('Gagal menyinkronkan pengaturan ke Supabase.', { cause: sErr });
+      const scopedSettings: InstansiSettings = {
+        ...db.settings,
+        GOOGLE_DRIVE_LINKS: mergedDriveLinks,
+        ACTIVE_DRIVE_ID: db.settings.ACTIVE_DRIVE_ID,
+        MONTHLY_PRICE_IDR: getServerMonthlyPriceIdr(),
+      };
+      const sErr = await upsertSettingsRowSafe(client, scopedSettings);
+      if (sErr) throw new Error('Gagal menyinkronkan pengaturan ke Supabase.', { cause: sErr });
+    }
 
     const ownRhk = db.rhk.filter((r) => r.ID_User === idUser);
     if (ownRhk.length) {
@@ -1334,7 +1361,7 @@ export async function getSupabaseConnectionDiagnostics(): Promise<SupabaseDiagno
         .limit(1),
       client
         .from('ekinerja_users')
-        .select('allowed_menus, google_drive_links, active_drive_id')
+        .select('allowed_menus, google_drive_links, active_drive_id, user_settings')
         .limit(1),
     ]);
     if (
@@ -1353,7 +1380,7 @@ export async function getSupabaseConnectionDiagnostics(): Promise<SupabaseDiagno
       colUsersProbe.error &&
       classifySupabaseSchemaColumnError(colUsersProbe.error.code, colUsersProbe.error.message)
     ) {
-      missingColumns.push('ekinerja_users (allowed_menus/google_drive_links)');
+      missingColumns.push('ekinerja_users (allowed_menus/google_drive_links/user_settings)');
     }
   }
 

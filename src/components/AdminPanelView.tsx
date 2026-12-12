@@ -1,9 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Archive,
   Building2,
   CalendarPlus,
   CheckCircle2,
   Download,
+  FileJson,
+  HardDriveUpload,
   Inbox,
   KeyRound,
   Landmark,
@@ -21,23 +24,27 @@ import {
 import {
   AdminMessage,
   AppMenuKey,
+  EkinerjaDatabase,
   InstansiSettings,
   OrderInvoice,
   UserProfile,
 } from '../types/ekinerja';
-import { getAuthHeaders } from '../services/ekinerjaStorage';
+import { getAuthHeaders, importDatabaseBackup } from '../services/ekinerjaStorage';
 import {
+  buildScopedUserBackupPayload,
   checkAccountSubscriptionStatus,
   DEFAULT_PEGAWAI_MENUS,
   formatRupiah,
   formatTanggalIndoShort,
   getAllowedMenusForUser,
   MENU_PERMISSION_OPTIONS,
+  parseBackupJsonSafely,
 } from '../utils/ekinerjaLogic';
 import { exportInvoicePdf } from '../utils/invoicePdfExport';
 
 interface AdminPanelViewProps {
   currentUser: UserProfile;
+  db: EkinerjaDatabase;
   usersList: UserProfile[];
   orders: OrderInvoice[];
   messages: AdminMessage[];
@@ -46,11 +53,13 @@ interface AdminPanelViewProps {
   onOrdersSynced: (orders: OrderInvoice[]) => void;
   onMessagesSynced: (messages: AdminMessage[]) => void;
   onSaveSettings: (settings: InstansiSettings) => void;
+  onRestoreDatabase: (nextDb: EkinerjaDatabase) => void;
   onNotify: (message: string, isError?: boolean) => void;
 }
 
 export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   currentUser,
+  db,
   usersList,
   orders,
   messages,
@@ -59,11 +68,12 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   onOrdersSynced,
   onMessagesSynced,
   onSaveSettings,
+  onRestoreDatabase,
   onNotify,
 }) => {
-  const [adminSubTab, setAdminSubTab] = useState<'users' | 'billing' | 'messages' | 'payment_info'>(
-    'users',
-  );
+  const [adminSubTab, setAdminSubTab] = useState<
+    'users' | 'billing' | 'messages' | 'payment_info' | 'backup'
+  >('users');
 
   const uniqueUsersList = useMemo(() => {
     const byId = new Map<string, UserProfile>();
@@ -125,6 +135,172 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
   const [replyingId, setReplyingId] = useState<string>('');
   const [verifyingOrderId, setVerifyingOrderId] = useState<string>('');
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [selectedBackupUserId, setSelectedBackupUserId] = useState<string>(
+    () => uniqueUsersList.find((u) => u.Role !== 'Admin')?.ID_User || uniqueUsersList[0]?.ID_User || '',
+  );
+
+  useEffect(() => {
+    if (
+      uniqueUsersList.length > 0 &&
+      !uniqueUsersList.some((u) => u.ID_User === selectedBackupUserId)
+    ) {
+      setSelectedBackupUserId(
+        uniqueUsersList.find((u) => u.Role !== 'Admin')?.ID_User || uniqueUsersList[0].ID_User,
+      );
+    }
+  }, [uniqueUsersList, selectedBackupUserId]);
+
+  const mergeRemoteAndLocalForBackup = (
+    remoteDb: EkinerjaDatabase | null,
+    localDb: EkinerjaDatabase,
+  ): EkinerjaDatabase => {
+    if (!remoteDb) return localDb;
+    const dedupe = <T,>(primary: T[], secondary: T[], getId: (v: T) => string): T[] => {
+      const map = new Map<string, T>();
+      for (const item of secondary) {
+        const id = getId(item);
+        if (id) map.set(id, item);
+      }
+      for (const item of primary) {
+        const id = getId(item);
+        if (id) map.set(id, item);
+      }
+      return Array.from(map.values());
+    };
+    return {
+      users: dedupe(remoteDb.users || [], localDb.users || [], (u) => u.ID_User),
+      rhk: dedupe(remoteDb.rhk || [], localDb.rhk || [], (r) => r.ID_RHK),
+      realisasi: dedupe(remoteDb.realisasi || [], localDb.realisasi || [], (l) => l.ID_Laporan),
+      attachments: dedupe(
+        remoteDb.attachments || [],
+        localDb.attachments || [],
+        (a) => a.ID_Lampiran,
+      ),
+      finalizedReports: dedupe(
+        remoteDb.finalizedReports || [],
+        localDb.finalizedReports || [],
+        (f) => f.ID_Final,
+      ),
+      orders: dedupe(remoteDb.orders || [], localDb.orders || [], (o) => o.ID_Order),
+      messages: dedupe(remoteDb.messages || [], localDb.messages || [], (m) => m.ID_Pesan),
+      settings: remoteDb.settings || localDb.settings,
+    };
+  };
+
+  const fetchCompleteMergedBackup = async (): Promise<EkinerjaDatabase> => {
+    let remoteDb: EkinerjaDatabase | null = null;
+    try {
+      const res = await fetch('/api/admin/backup/export', {
+        headers: { ...getAuthHeaders() },
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { success?: boolean; db?: EkinerjaDatabase };
+        if (data.success && data.db) {
+          remoteDb = data.db;
+        }
+      }
+    } catch {
+      // Fall back to current local database snapshot
+    }
+    return mergeRemoteAndLocalForBackup(remoteDb, db);
+  };
+
+  const triggerJsonDownload = (payload: unknown, fileName: string) => {
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleExportFullBackup = async () => {
+    setBackupBusy(true);
+    try {
+      const mergedDb = await fetchCompleteMergedBackup();
+      const todayIso = new Date().toISOString().slice(0, 10);
+      triggerJsonDownload(mergedDb, `ekinerja-backup-semua-user-${todayIso}.json`);
+      onNotify(
+        `Cadangan lengkap berhasil diunduh (${mergedDb.users.length} user, ${mergedDb.realisasi.length} kegiatan, ${mergedDb.attachments.length} file lampiran).`,
+      );
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const handleExportSingleUserBackup = async () => {
+    if (!selectedBackupUserId) {
+      onNotify('Pilih akun pengguna terlebih dahulu.', true);
+      return;
+    }
+    setBackupBusy(true);
+    try {
+      const mergedDb = await fetchCompleteMergedBackup();
+      const scoped = buildScopedUserBackupPayload(mergedDb, selectedBackupUserId);
+      const targetUser = scoped.users[0];
+      const safeName = (targetUser?.Username || selectedBackupUserId).replace(/[^a-zA-Z0-9_-]/g, '_');
+      const todayIso = new Date().toISOString().slice(0, 10);
+      triggerJsonDownload(scoped, `ekinerja-backup-${safeName}-${todayIso}.json`);
+      onNotify(
+        `Cadangan akun ${targetUser?.Nama_Lengkap || safeName} berhasil diunduh (${scoped.rhk.length} RHK, ${scoped.realisasi.length} kegiatan, ${scoped.attachments.length} file).`,
+      );
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const handleImportAdminBackup = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setBackupBusy(true);
+    try {
+      const text = await file.text();
+      const parsed = parseBackupJsonSafely(text);
+      const localNormalized = importDatabaseBackup(parsed);
+      let finalDb: EkinerjaDatabase = localNormalized;
+      let serverMsg = '';
+      try {
+        const res = await fetch('/api/admin/backup/restore', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...getAuthHeaders(),
+          },
+          body: JSON.stringify({ db: localNormalized }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          success?: boolean;
+          db?: EkinerjaDatabase;
+          message?: string;
+        };
+        if (res.ok && data.success && data.db) {
+          finalDb = importDatabaseBackup(data.db);
+          serverMsg = data.message || '';
+        }
+      } catch {
+        // Offline local fallback already normalized above
+      }
+
+      onRestoreDatabase(finalDb);
+      onUsersSynced(finalDb.users);
+      onOrdersSynced(finalDb.orders);
+      onMessagesSynced(finalDb.messages);
+      onNotify(
+        serverMsg ||
+          `Pemulihan cadangan berhasil (${finalDb.users.length} user, ${finalDb.attachments.length} lampiran file).`,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal membaca berkas cadangan JSON.';
+      onNotify(msg, true);
+    } finally {
+      setBackupBusy(false);
+    }
+  };
 
   const fetchAllAdminData = async () => {
     try {
@@ -461,6 +637,19 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         >
           <Landmark className="w-3.5 h-3.5" aria-hidden="true" />
           <span>Info Pembayaran &amp; Tarif</span>
+        </button>
+        <button
+          type="button"
+          data-testid="admin-tab-backup"
+          onClick={() => setAdminSubTab('backup')}
+          className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer transition ${
+            adminSubTab === 'backup'
+              ? 'bg-blue-900 text-white'
+              : 'text-slate-600 hover:bg-slate-100'
+          }`}
+        >
+          <Archive className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>Cadangan Data &amp; File</span>
         </button>
       </div>
 
@@ -1367,6 +1556,167 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
               Simpan Kontak Office
             </button>
           </form>
+        </section>
+      )}
+
+      {adminSubTab === 'backup' && (
+        <section className="space-y-6" data-testid="admin-backup-panel">
+          <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
+            <div className="flex items-start gap-2.5 border-b border-slate-100 pb-3">
+              <Archive className="w-5 h-5 text-blue-900 shrink-0 mt-0.5" aria-hidden="true" />
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900">
+                  Cadangan Lengkap Seluruh Data &amp; File Pengguna (Admin Vault)
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Amankan seluruh akun pengguna, Kop Surat &amp; logo pribadi per user, tautan Google Drive, RHK, realisasi beserta foto geotag, file lampiran dokumen (PDF/Word/Excel/Gambar), arsip final, invoice, dan kotak pesan agar Admin selalu memiliki file arsip utuh apabila data sewaktu-waktu hilang.
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                <p className="text-[11px] font-bold text-slate-500">Total Akun</p>
+                <p className="text-lg font-extrabold font-mono tabular-nums text-slate-900 mt-1">
+                  {uniqueUsersList.length}
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                <p className="text-[11px] font-bold text-slate-500">Master RHK</p>
+                <p className="text-lg font-extrabold font-mono tabular-nums text-slate-900 mt-1">
+                  {db.rhk.length}
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                <p className="text-[11px] font-bold text-slate-500">Kegiatan &amp; Foto</p>
+                <p className="text-lg font-extrabold font-mono tabular-nums text-slate-900 mt-1">
+                  {db.realisasi.length}
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                <p className="text-[11px] font-bold text-slate-500">File Lampiran</p>
+                <p className="text-lg font-extrabold font-mono tabular-nums text-blue-900 mt-1">
+                  {db.attachments.length}
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                <p className="text-[11px] font-bold text-slate-500">Arsip Final</p>
+                <p className="text-lg font-extrabold font-mono tabular-nums text-slate-900 mt-1">
+                  {db.finalizedReports.length}
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                <p className="text-[11px] font-bold text-slate-500">Invoice &amp; Pesan</p>
+                <p className="text-lg font-extrabold font-mono tabular-nums text-slate-900 mt-1">
+                  {orders.length + messages.length}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+            {/* Export Full Backup */}
+            <div className="bg-white border border-slate-200 rounded-2xl p-6 flex flex-col justify-between space-y-4">
+              <div className="space-y-2">
+                <div className="w-10 h-10 rounded-xl bg-blue-900 text-white flex items-center justify-center">
+                  <FileJson className="w-5 h-5" aria-hidden="true" />
+                </div>
+                <h4 className="text-sm font-extrabold text-slate-900">
+                  Unduh Cadangan Lengkap Semua User (.json)
+                </h4>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Menggabungkan seluruh data dari server/Supabase dan penyimpanan lokal ke dalam satu file arsip lengkap termasuk Kop Surat per user, foto geotag, dan lampiran file.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                disabled={backupBusy}
+                data-testid="btn-admin-export-full-backup"
+                onClick={() => void handleExportFullBackup()}
+                className="w-full bg-blue-900 hover:bg-blue-800 disabled:opacity-60 text-white font-bold py-2.5 px-4 rounded-xl text-xs flex items-center justify-center gap-2 cursor-pointer transition"
+              >
+                <Download className="w-4 h-4" aria-hidden="true" />
+                <span>{backupBusy ? 'Menyiapkan File...' : 'Unduh Backup Semua User & File'}</span>
+              </button>
+            </div>
+
+            {/* Export Per-User Backup */}
+            <div className="bg-white border border-slate-200 rounded-2xl p-6 flex flex-col justify-between space-y-4">
+              <div className="space-y-3">
+                <div className="w-10 h-10 rounded-xl bg-emerald-700 text-white flex items-center justify-center">
+                  <Users className="w-5 h-5" aria-hidden="true" />
+                </div>
+                <h4 className="text-sm font-extrabold text-slate-900">
+                  Unduh Cadangan Per User Tertentu (.json)
+                </h4>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Ekspor arsip khusus milik satu pegawai saja beserta Kop Surat, RHK, kegiatan, dan seluruh lampiran filenya.
+                </p>
+
+                <div>
+                  <label
+                    htmlFor="backupUserSelect"
+                    className="block text-xs font-bold text-slate-700 mb-1"
+                  >
+                    Pilih Akun Pengguna
+                  </label>
+                  <select
+                    id="backupUserSelect"
+                    data-testid="select-backup-user"
+                    value={selectedBackupUserId}
+                    onChange={(e) => setSelectedBackupUserId(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-900"
+                  >
+                    {uniqueUsersList.map((u) => (
+                      <option key={u.ID_User} value={u.ID_User}>
+                        {u.Nama_Lengkap} (@{u.Username}) — {u.Role}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={backupBusy || !selectedBackupUserId}
+                data-testid="btn-admin-export-user-backup"
+                onClick={() => void handleExportSingleUserBackup()}
+                className="w-full bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold py-2.5 px-4 rounded-xl text-xs flex items-center justify-center gap-2 cursor-pointer transition"
+              >
+                <Download className="w-4 h-4" aria-hidden="true" />
+                <span>Unduh Cadangan Akun Terpilih</span>
+              </button>
+            </div>
+
+            {/* Restore Backup */}
+            <div className="bg-white border border-slate-200 rounded-2xl p-6 flex flex-col justify-between space-y-4">
+              <div className="space-y-2">
+                <div className="w-10 h-10 rounded-xl bg-amber-600 text-white flex items-center justify-center">
+                  <HardDriveUpload className="w-5 h-5" aria-hidden="true" />
+                </div>
+                <h4 className="text-sm font-extrabold text-slate-900">
+                  Pulihkan / Impor Berkas Cadangan (.json)
+                </h4>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Unggah kembali file cadangan <code className="font-mono">.json</code> untuk memulihkan seluruh akun pengguna, file lampiran, foto, RHK, dan pengaturan ke server &amp; Supabase.
+                </p>
+              </div>
+
+              <label className="w-full bg-amber-600 hover:bg-amber-700 text-white font-bold py-2.5 px-4 rounded-xl text-xs flex items-center justify-center gap-2 cursor-pointer transition text-center">
+                <HardDriveUpload className="w-4 h-4" aria-hidden="true" />
+                <span>{backupBusy ? 'Memulihkan...' : 'Pilih & Pulihkan File Cadangan'}</span>
+                <input
+                  type="file"
+                  accept=".json,application/json"
+                  disabled={backupBusy}
+                  data-testid="input-admin-restore-backup"
+                  onChange={(e) => void handleImportAdminBackup(e)}
+                  className="sr-only"
+                />
+              </label>
+            </div>
+          </div>
         </section>
       )}
     </div>

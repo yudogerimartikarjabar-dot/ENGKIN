@@ -16,6 +16,24 @@ export type AppMenuKey =
   | 'pengaturan'
   | 'drive_config';
 
+export interface UserInstansiSettings {
+  NAMA_INSTANSI?: string;
+  ALAMAT_KOP?: string;
+  JUDUL_LAPORAN?: string;
+  LOGO_KIRI_BASE64?: string;
+  LOGO_KANAN_BASE64?: string;
+  TEMPAT_TTD?: string;
+  PAPER_SIZE?: PaperSize;
+  PAPER_ORIENTATION?: PaperOrientation;
+  PAPER_MARGIN_MM?: number;
+  GEOTAG_LOGO_BASE64?: string;
+  GEOTAG_LABEL?: string;
+  GEOTAG_POSITION?: GeotagPosition;
+  GEOTAG_SHOW_LOGO?: boolean;
+  GEOTAG_SHOW_COORDS?: boolean;
+  GEOTAG_SHOW_TIMESTAMP?: boolean;
+}
+
 export interface UserProfile {
   ID_User: string;
   Username: string;
@@ -31,6 +49,7 @@ export interface UserProfile {
   Allowed_Menus?: AppMenuKey[];
   Google_Drive_Links?: GoogleDriveTarget[];
   Active_Drive_Id?: string;
+  User_Settings?: UserInstansiSettings;
   Nama_Penilai: string;
   NIP_Penilai: string;
   Jabatan_Penilai: string;

@@ -40,6 +40,7 @@ import {
   removeRealisasi,
   removeRhk,
   resetDatabaseToSeed,
+  resetScopedUserDatabase,
   saveDatabaseLocalOnly,
   setAuthToken,
   subscribeSupabaseSyncEvents,
@@ -56,8 +57,12 @@ import {
 import {
   buildMergedSettingsDriveLinks,
   canAccessMenu,
+  extractUserScopedSettings,
   formatTanggalIndoShort,
+  getEffectiveUserSettings,
   getFirstAllowedTab,
+  isSessionIdleExpired,
+  SESSION_IDLE_TIMEOUT_MS,
 } from './utils/ekinerjaLogic';
 import { LoginScreen } from './components/LoginScreen';
 import { DashboardView } from './components/DashboardView';
@@ -130,9 +135,39 @@ function getInitials(name: string): string {
     .toUpperCase();
 }
 
+const LAST_ACTIVITY_STORAGE_KEY = 'ekinerja_last_activity_ts';
+const getActiveTabStorageKey = (idUser: string) => `ekinerja_active_tab_${idUser}`;
+
+function readStoredLastActivity(): number {
+  try {
+    const raw = localStorage.getItem(LAST_ACTIVITY_STORAGE_KEY);
+    const num = raw ? Number(raw) : 0;
+    return Number.isFinite(num) && num > 0 ? num : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeStoredLastActivity(ts: number): void {
+  try {
+    localStorage.setItem(LAST_ACTIVITY_STORAGE_KEY, String(ts));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function clearStoredLastActivity(): void {
+  try {
+    localStorage.removeItem(LAST_ACTIVITY_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export default function App() {
   const [db, setDb] = useState<EkinerjaDatabase>(() => loadDatabase());
   const [authUser, setAuthUser] = useState<UserProfile | null>(null);
+  const [restoringSession, setRestoringSession] = useState<boolean>(true);
   const [activeTab, setActiveTab] = useState<AppTab>('dashboard');
   const [toast, setToast] = useState<ToastState | null>(null);
   const [prefillDraft, setPrefillDraft] = useState<SelectedRecommendationPayload | null>(null);
@@ -141,11 +176,18 @@ export default function App() {
 
   const currentUser =
     (authUser && db.users.find((u) => u.ID_User === authUser.ID_User)) || authUser;
+  const userSettings = currentUser ? getEffectiveUserSettings(currentUser, db.settings) : db.settings;
 
   useEffect(() => {
     if (!currentUser) return;
     if (!canAccessMenu(currentUser, activeTab)) {
       setActiveTab(getFirstAllowedTab(currentUser));
+      return;
+    }
+    try {
+      sessionStorage.setItem(getActiveTabStorageKey(currentUser.ID_User), activeTab);
+    } catch {
+      // ignore storage errors
     }
   }, [currentUser, activeTab]);
 
@@ -220,7 +262,146 @@ export default function App() {
     }, 3800);
   };
 
+  useEffect(() => {
+    let active = true;
+    const restoreSession = async () => {
+      try {
+        const res = await fetch('/api/auth/session');
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          authenticated?: boolean;
+          user?: UserProfile;
+          token?: string;
+        };
+        if (!active) return;
+        if (data.authenticated && data.user && data.token) {
+          const lastAct = readStoredLastActivity();
+          if (lastAct > 0 && isSessionIdleExpired(lastAct, Date.now(), SESSION_IDLE_TIMEOUT_MS)) {
+            clearStoredLastActivity();
+            void fetch('/api/auth/logout', {
+              method: 'POST',
+              headers: {
+                'X-Requested-With': 'XMLHttpRequest',
+                Authorization: `Bearer ${data.token}`,
+              },
+            }).catch(() => {});
+            showToast(
+              'Sesi Anda berakhir otomatis karena tidak digunakan selama 3 menit. Silakan masuk kembali.',
+              true,
+            );
+            return;
+          }
+          writeStoredLastActivity(Date.now());
+          setAuthToken(data.token);
+          setDb(updateUserProfile(data.user, true));
+          setAuthUser(data.user);
+          try {
+            const savedTab = sessionStorage.getItem(
+              getActiveTabStorageKey(data.user.ID_User),
+            ) as AppTab | null;
+            if (savedTab && canAccessMenu(data.user, savedTab)) {
+              setActiveTab(savedTab);
+            } else {
+              setActiveTab(getFirstAllowedTab(data.user));
+            }
+          } catch {
+            setActiveTab(getFirstAllowedTab(data.user));
+          }
+        }
+      } catch {
+        // Offline or session unavailable
+      } finally {
+        if (active) setRestoringSession(false);
+      }
+    };
+    void restoreSession();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const performServerLogout = (uid?: string) => {
+    const headers: Record<string, string> = {
+      'X-Requested-With': 'XMLHttpRequest',
+      ...getAuthHeaders(),
+    };
+    void fetch('/api/auth/logout', { method: 'POST', headers }).catch(() => {});
+    clearStoredLastActivity();
+    if (uid) {
+      try {
+        sessionStorage.removeItem(getActiveTabStorageKey(uid));
+      } catch {
+        // ignore
+      }
+    }
+    setAuthToken(null);
+    setAuthUser(null);
+    setEditingRealisasi(null);
+    setActiveTab('dashboard');
+  };
+
+  useEffect(() => {
+    if (!currentUser?.ID_User) return;
+    let lastActivityMs = readStoredLastActivity() || Date.now();
+    writeStoredLastActivity(lastActivityMs);
+    let lastPersistedMs = lastActivityMs;
+
+    const triggerIdleLogout = () => {
+      performServerLogout(currentUser.ID_User);
+      showToast(
+        'Sesi Anda berakhir otomatis karena tidak digunakan selama 3 menit. Silakan masuk kembali.',
+        true,
+      );
+    };
+
+    const recordActivity = () => {
+      const now = Date.now();
+      if (isSessionIdleExpired(lastActivityMs, now, SESSION_IDLE_TIMEOUT_MS)) {
+        triggerIdleLogout();
+        return;
+      }
+      lastActivityMs = now;
+      if (now - lastPersistedMs >= 2000) {
+        lastPersistedMs = now;
+        writeStoredLastActivity(now);
+      }
+    };
+
+    const checkIdle = () => {
+      const stored = readStoredLastActivity();
+      const ref = stored > 0 ? Math.min(lastActivityMs, stored) : lastActivityMs;
+      if (isSessionIdleExpired(ref, Date.now(), SESSION_IDLE_TIMEOUT_MS)) {
+        triggerIdleLogout();
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        checkIdle();
+      }
+    };
+
+    const events: (keyof WindowEventMap)[] = [
+      'mousemove',
+      'mousedown',
+      'keydown',
+      'scroll',
+      'touchstart',
+      'click',
+    ];
+    events.forEach((ev) => window.addEventListener(ev, recordActivity, { passive: true }));
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    const intervalId = window.setInterval(checkIdle, 5000);
+
+    return () => {
+      events.forEach((ev) => window.removeEventListener(ev, recordActivity));
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.clearInterval(intervalId);
+    };
+  }, [currentUser?.ID_User]);
+
   const handleLoginSuccess = (user: UserProfile, token: string) => {
+    writeStoredLastActivity(Date.now());
     setAuthToken(token);
     setDb(updateUserProfile(user, true));
     setAuthUser(user);
@@ -230,6 +411,7 @@ export default function App() {
   };
 
   const handleBootstrapAdminSuccess = (user: UserProfile, token: string) => {
+    writeStoredLastActivity(Date.now());
     setAuthToken(token);
     setDb(updateUserProfile(user, true));
     setAuthUser(user);
@@ -239,10 +421,7 @@ export default function App() {
   };
 
   const handleLogout = () => {
-    setAuthToken(null);
-    setAuthUser(null);
-    setEditingRealisasi(null);
-    setActiveTab('dashboard');
+    performServerLogout(currentUser?.ID_User);
     setToast(null);
   };
 
@@ -360,7 +539,25 @@ export default function App() {
     setAuthUser(payload);
   };
 
+  const handleSaveUserSettings = (nextSettings: InstansiSettings) => {
+    if (!currentUser) return;
+    const personalPatch = extractUserScopedSettings(nextSettings);
+    const updatedUser: UserProfile = {
+      ...currentUser,
+      User_Settings: personalPatch,
+    };
+    setAuthUser(updatedUser);
+    setDb(updateUserProfile(updatedUser));
+    if (currentUser.Role === 'Admin') {
+      setDb(updateInstansiSettings(nextSettings));
+    }
+  };
+
   const handleSaveSettings = (nextSettings: InstansiSettings) => {
+    if (currentUser && currentUser.Role !== 'Admin') {
+      handleSaveUserSettings(nextSettings);
+      return;
+    }
     setDb(updateInstansiSettings(nextSettings));
   };
 
@@ -382,23 +579,26 @@ export default function App() {
       Google_Drive_Links: stampedLinks,
       Active_Drive_Id: nextActiveId,
     };
-    updateUserProfile(updatedUser);
+    const nextDb = updateUserProfile(updatedUser);
     setAuthUser(updatedUser);
 
-    const mergedGlobalLinks = buildMergedSettingsDriveLinks(
-      currentUser.ID_User,
-      stampedLinks,
-      db.settings.GOOGLE_DRIVE_LINKS || [],
-      currentUser.Role === 'Admin',
-    );
-    setDb(
-      updateInstansiSettings({
-        ...db.settings,
-        GOOGLE_DRIVE_LINKS: mergedGlobalLinks,
-        ACTIVE_DRIVE_ID:
-          currentUser.Role === 'Admin' ? nextActiveId : db.settings.ACTIVE_DRIVE_ID || '',
-      }),
-    );
+    if (currentUser.Role === 'Admin') {
+      const mergedGlobalLinks = buildMergedSettingsDriveLinks(
+        currentUser.ID_User,
+        stampedLinks,
+        db.settings.GOOGLE_DRIVE_LINKS || [],
+        true,
+      );
+      setDb(
+        updateInstansiSettings({
+          ...db.settings,
+          GOOGLE_DRIVE_LINKS: mergedGlobalLinks,
+          ACTIVE_DRIVE_ID: nextActiveId,
+        }),
+      );
+    } else {
+      setDb(nextDb);
+    }
   };
 
   const handleApplyRecommendation = (payload: SelectedRecommendationPayload) => {
@@ -425,8 +625,26 @@ export default function App() {
   };
 
   const handleResetDemo = () => {
+    if (currentUser && currentUser.Role !== 'Admin') {
+      const nextDb = resetScopedUserDatabase(currentUser.ID_User);
+      setDb(nextDb);
+      const resetMe = nextDb.users.find((u) => u.ID_User === currentUser.ID_User);
+      if (resetMe) setAuthUser(resetMe);
+      return;
+    }
     setDb(resetDatabaseToSeed());
   };
+
+  if (restoringSession) {
+    return (
+      <div className="min-h-screen bg-[#F4F7FB] flex items-center justify-center p-6">
+        <div className="bg-white border border-slate-200 rounded-2xl px-6 py-5 shadow-sm flex items-center gap-3 text-sm font-bold text-slate-700">
+          <div className="w-5 h-5 rounded-full border-2 border-blue-900 border-t-transparent animate-spin" />
+          <span>Memulihkan sesi E-Kinerja Digital...</span>
+        </div>
+      </div>
+    );
+  }
 
   if (!currentUser) {
     return (
@@ -604,12 +822,12 @@ export default function App() {
               currentUser={currentUser}
               rhkList={db.rhk}
               realisasiList={db.realisasi}
-              settings={db.settings}
+              settings={userSettings}
               prefillDraft={prefillDraft}
               editingRealisasi={editingRealisasi}
               onConsumePrefill={() => setPrefillDraft(null)}
               onCancelEdit={handleCancelEditRealisasi}
-              onSaveSettings={handleSaveSettings}
+              onSaveSettings={handleSaveUserSettings}
               onSaveRealisasi={handleSaveRealisasi}
               onUpdateRealisasi={handleUpdateRealisasiFromInput}
               onNotify={showToast}
@@ -623,8 +841,8 @@ export default function App() {
               realisasiList={db.realisasi}
               attachments={db.attachments}
               finalizedReports={db.finalizedReports}
-              settings={db.settings}
-              onSaveSettings={handleSaveSettings}
+              settings={userSettings}
+              onSaveSettings={handleSaveUserSettings}
               onSaveUserDriveConfig={handleSaveUserDriveConfig}
               onSaveProfile={handleSaveProfile}
               onUpdateRhkText={handleUpdateRhkText}
@@ -665,9 +883,9 @@ export default function App() {
           {activeTab === 'pengaturan' && canAccessMenu(currentUser, 'pengaturan') && (
             <PengaturanView
               currentUser={currentUser}
-              settings={db.settings}
+              settings={userSettings}
               onSaveProfile={handleSaveProfile}
-              onSaveSettings={handleSaveSettings}
+              onSaveSettings={handleSaveUserSettings}
               onSaveUserDriveConfig={handleSaveUserDriveConfig}
               onResetDemo={handleResetDemo}
               onNotify={showToast}
@@ -677,6 +895,7 @@ export default function App() {
           {activeTab === 'admin' && currentUser.Role === 'Admin' && (
             <AdminPanelView
               currentUser={currentUser}
+              db={db}
               usersList={db.users}
               orders={db.orders}
               messages={db.messages}
@@ -685,6 +904,11 @@ export default function App() {
               onOrdersSynced={handleOrdersSynced}
               onMessagesSynced={handleMessagesSynced}
               onSaveSettings={handleSaveSettings}
+              onRestoreDatabase={(nextDb) => {
+                setDb(nextDb);
+                const refreshed = nextDb.users.find((u) => u.ID_User === currentUser.ID_User);
+                if (refreshed) setAuthUser(refreshed);
+              }}
               onNotify={showToast}
             />
           )}

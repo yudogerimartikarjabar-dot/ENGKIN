@@ -282,6 +282,29 @@ export function resetDatabaseToSeed(): EkinerjaDatabase {
   return cloned;
 }
 
+export function resetScopedUserDatabase(userId: string): EkinerjaDatabase {
+  const db = loadDatabase();
+  const nextDb: EkinerjaDatabase = {
+    ...db,
+    users: db.users.map((u) =>
+      u.ID_User === userId
+        ? {
+            ...u,
+            User_Settings: undefined,
+            Google_Drive_Links: [],
+            Active_Drive_Id: '',
+          }
+        : u,
+    ),
+    rhk: db.rhk.filter((r) => r.ID_User !== userId),
+    realisasi: db.realisasi.filter((l) => l.ID_User !== userId),
+    attachments: (db.attachments || []).filter((a) => a.ID_User !== userId),
+    finalizedReports: (db.finalizedReports || []).filter((f) => f.ID_User !== userId),
+  };
+  saveDatabase(nextDb);
+  return nextDb;
+}
+
 export function upsertRhk(
   payload: Omit<MasterRHK, 'ID_RHK'> & { ID_RHK?: string },
 ): EkinerjaDatabase {

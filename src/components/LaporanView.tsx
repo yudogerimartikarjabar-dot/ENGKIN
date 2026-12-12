@@ -1501,14 +1501,6 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
                 </tbody>
               </table>
 
-              <p className="text-xs font-bold text-slate-800 mb-6">
-                Ringkasan Beban Kerja Harian: {dailySummary.totalHoursText} dari target 8 jam (
-                {dailySummary.isComplete
-                  ? 'Terpenuhi'
-                  : `Kurang ${dailySummary.remainingHoursText}`}
-                ).
-              </p>
-
               {renderSignatureBlock()}
             </div>
           </section>

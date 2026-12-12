@@ -519,18 +519,9 @@ export function buildEkinerjaPdfDoc({
 
     const finalY =
       ((doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? y + 20) +
-      6;
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8);
-    doc.text(
-      `Ringkasan Beban Kerja Harian: ${summary.totalHoursText} dari target 8 jam (${
-        summary.isComplete ? 'Terpenuhi' : `Kurang ${summary.remainingHoursText}`
-      }).`,
-      margin,
-      finalY,
-    );
+      4;
 
-    drawUserSignature(doc, currentUser, settings, todayStr, margin, widthMm, heightMm, finalY + 8);
+    drawUserSignature(doc, currentUser, settings, todayStr, margin, widthMm, heightMm, finalY);
   } else {
     // Separated Page per RHK
     rhkToRender.forEach((rhkObj, loopIdx) => {

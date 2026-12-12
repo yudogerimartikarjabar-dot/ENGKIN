@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS public.ekinerja_users (
   allowed_menus JSONB DEFAULT NULL,
   google_drive_links JSONB NOT NULL DEFAULT '[]'::jsonb,
   active_drive_id TEXT NOT NULL DEFAULT '',
+  user_settings JSONB NOT NULL DEFAULT '{}'::jsonb,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -157,7 +158,8 @@ ALTER TABLE public.ekinerja_users
   ADD COLUMN IF NOT EXISTS paket_sewa TEXT NOT NULL DEFAULT 'Bulanan',
   ADD COLUMN IF NOT EXISTS allowed_menus JSONB DEFAULT NULL,
   ADD COLUMN IF NOT EXISTS google_drive_links JSONB NOT NULL DEFAULT '[]'::jsonb,
-  ADD COLUMN IF NOT EXISTS active_drive_id TEXT NOT NULL DEFAULT '';
+  ADD COLUMN IF NOT EXISTS active_drive_id TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS user_settings JSONB NOT NULL DEFAULT '{}'::jsonb;
 
 ALTER TABLE public.ekinerja_realisasi
   ADD COLUMN IF NOT EXISTS jam_kegiatan TEXT NOT NULL DEFAULT '',

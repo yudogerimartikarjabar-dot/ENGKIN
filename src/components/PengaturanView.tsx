@@ -228,17 +228,23 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({
               className="bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-bold px-3.5 py-2 rounded-xl flex items-center gap-1.5 cursor-pointer transition"
             >
               <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Reset Data Awal</span>
+              <span>{currentUser.Role === 'Admin' ? 'Reset Data Awal' : 'Reset Data Saya'}</span>
             </button>
           ) : (
             <div className="flex items-center gap-2 bg-rose-50 border border-rose-200 px-3 py-1.5 rounded-xl">
-              <span className="text-xs font-semibold text-rose-800">Kembalikan data awal?</span>
+              <span className="text-xs font-semibold text-rose-800">
+                {currentUser.Role === 'Admin' ? 'Kembalikan data awal?' : 'Reset data & kop saya?'}
+              </span>
               <button
                 type="button"
                 onClick={() => {
                   onResetDemo();
                   setConfirmReset(false);
-                  onNotify('Data dikembalikan ke kondisi awal.');
+                  onNotify(
+                    currentUser.Role === 'Admin'
+                      ? 'Data dikembalikan ke kondisi awal.'
+                      : 'Data dan pengaturan kop pribadi Anda dikembalikan ke setelan standar.',
+                  );
                 }}
                 className="text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 px-2.5 py-1 rounded-lg cursor-pointer"
               >
