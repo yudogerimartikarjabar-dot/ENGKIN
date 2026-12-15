@@ -32,11 +32,14 @@ import {
   addRealisasi,
   addRealisasiBatch,
   attachExcelToRhk,
+  flushPendingDatabaseSync,
+  flushPendingProfileSync,
   getAuthHeaders,
   getAuthToken,
   importRhkBatch,
   loadDatabase,
   loadRemoteDatabaseIfConfigured,
+  queueAndSyncProfile,
   removeAttachment,
   removeRealisasi,
   removeRhk,
@@ -44,6 +47,7 @@ import {
   resetScopedUserDatabase,
   saveDatabaseLocalOnly,
   setAuthToken,
+  setupOfflineSyncListeners,
   subscribeSupabaseSyncEvents,
   syncMessagesList,
   syncOrdersList,
@@ -240,8 +244,29 @@ export default function App() {
       }
     });
 
+    const refreshUserFromServer = async () => {
+      try {
+        const meRes = await fetch('/api/auth/me', { headers: { ...getAuthHeaders() } });
+        if (!active || !meRes.ok) return;
+        const meData = (await meRes.json()) as { success?: boolean; user?: UserProfile };
+        if (active && meData.success && meData.user) {
+          const nextDb = updateUserProfile(meData.user, true, true);
+          setDb(nextDb);
+          const reconciled =
+            nextDb.users.find((u) => u.ID_User === meData.user!.ID_User) || meData.user;
+          setAuthUser(reconciled);
+        }
+      } catch {
+        // ignore transient offline
+      }
+    };
+
     const hydrateAll = async () => {
-      const remoteDb = await loadRemoteDatabaseIfConfigured();
+      await flushPendingProfileSync(authUser.ID_User);
+      await flushPendingDatabaseSync(authUser.ID_User);
+      if (!active) return;
+      await refreshUserFromServer();
+      const remoteDb = await loadRemoteDatabaseIfConfigured(authUser.ID_User);
       if (active && remoteDb) {
         setDb(remoteDb);
       }
@@ -250,10 +275,20 @@ export default function App() {
       }
     };
 
+    const stopOfflineListeners = setupOfflineSyncListeners(authUser.ID_User, async () => {
+      if (!active) return;
+      await refreshUserFromServer();
+      const remoteDb = await loadRemoteDatabaseIfConfigured(authUser.ID_User);
+      if (active && remoteDb) {
+        setDb(remoteDb);
+      }
+    });
+
     void hydrateAll();
     return () => {
       active = false;
       unsubscribe();
+      stopOfflineListeners();
     };
   }, [authUser?.ID_User]);
 
@@ -295,19 +330,22 @@ export default function App() {
           }
           writeStoredLastActivity(Date.now());
           setAuthToken(data.token);
-          setDb(updateUserProfile(data.user, true));
-          setAuthUser(data.user);
+          const nextDb = updateUserProfile(data.user, true, true);
+          const reconciledUser =
+            nextDb.users.find((u) => u.ID_User === data.user!.ID_User) || data.user;
+          setDb(nextDb);
+          setAuthUser(reconciledUser);
           try {
             const savedTab = sessionStorage.getItem(
-              getActiveTabStorageKey(data.user.ID_User),
+              getActiveTabStorageKey(reconciledUser.ID_User),
             ) as AppTab | null;
-            if (savedTab && canAccessMenu(data.user, savedTab)) {
+            if (savedTab && canAccessMenu(reconciledUser, savedTab)) {
               setActiveTab(savedTab);
             } else {
-              setActiveTab(getFirstAllowedTab(data.user));
+              setActiveTab(getFirstAllowedTab(reconciledUser));
             }
           } catch {
-            setActiveTab(getFirstAllowedTab(data.user));
+            setActiveTab(getFirstAllowedTab(reconciledUser));
           }
         }
       } catch {
@@ -405,7 +443,7 @@ export default function App() {
   const handleLoginSuccess = (user: UserProfile, token: string) => {
     writeStoredLastActivity(Date.now());
     setAuthToken(token);
-    setDb(updateUserProfile(user, true));
+    setDb(updateUserProfile(user, true, true));
     setAuthUser(user);
     setEditingRealisasi(null);
     setActiveTab(getFirstAllowedTab(user));
@@ -415,7 +453,7 @@ export default function App() {
   const handleBootstrapAdminSuccess = (user: UserProfile, token: string) => {
     writeStoredLastActivity(Date.now());
     setAuthToken(token);
-    setDb(updateUserProfile(user, true));
+    setDb(updateUserProfile(user, true, true));
     setAuthUser(user);
     setEditingRealisasi(null);
     setActiveTab('admin');
@@ -431,6 +469,8 @@ export default function App() {
     setDb(loadDatabase());
     const token = getAuthToken();
     if (token && authUser) {
+      await flushPendingProfileSync(authUser.ID_User);
+      await flushPendingDatabaseSync(authUser.ID_User);
       try {
         const res = await fetch('/api/auth/me', { headers: { ...getAuthHeaders() } });
         if (res.status === 401 || res.status === 403) {
@@ -438,10 +478,20 @@ export default function App() {
           showToast('Sesi berakhir atau masa aktif akun telah habis. Silakan masuk kembali.', true);
           return;
         }
+        if (res.ok) {
+          const meData = (await res.json()) as { success?: boolean; user?: UserProfile };
+          if (meData.success && meData.user) {
+            const nextDb = updateUserProfile(meData.user, true, true);
+            setDb(nextDb);
+            const reconciled =
+              nextDb.users.find((u) => u.ID_User === meData.user!.ID_User) || meData.user;
+            setAuthUser(reconciled);
+          }
+        }
       } catch {
         // ignore transient network check
       }
-      const remoteDb = await loadRemoteDatabaseIfConfigured();
+      const remoteDb = await loadRemoteDatabaseIfConfigured(authUser.ID_User);
       if (remoteDb) setDb(remoteDb);
       await hydrateBillingAndMessages();
     }
@@ -547,29 +597,68 @@ export default function App() {
     setDb(addFinalizedReport(record));
   };
 
+  const syncMyProfileToServer = (user: UserProfile) => {
+    queueAndSyncProfile(user);
+  };
+
+  const getLatestUserRecord = (fallback?: UserProfile | null): UserProfile | null => {
+    const targetId = fallback?.ID_User || currentUser?.ID_User;
+    if (!targetId) return fallback || currentUser || null;
+    const latestDb = loadDatabase();
+    return (
+      latestDb.users.find((u) => u.ID_User === targetId) ||
+      (currentUser?.ID_User === targetId ? currentUser : null) ||
+      fallback ||
+      null
+    );
+  };
+
   const handleSaveProfile = (payload: UserProfile) => {
-    setDb(updateUserProfile(payload));
-    setAuthUser(payload);
+    const baseUser = getLatestUserRecord(payload) || payload;
+    const merged: UserProfile = {
+      ...baseUser,
+      Nama_Lengkap: payload.Nama_Lengkap,
+      NIP: payload.NIP,
+      Jabatan: payload.Jabatan,
+      Unit_Kerja: payload.Unit_Kerja,
+      Email: payload.Email,
+      User_Settings: payload.User_Settings !== undefined ? payload.User_Settings : baseUser.User_Settings,
+    };
+    setDb(updateUserProfile(merged));
+    setAuthUser(merged);
+    syncMyProfileToServer(merged);
   };
 
   const handleSaveUserSettings = (nextSettings: InstansiSettings) => {
-    if (!currentUser) return;
+    const latestUser = getLatestUserRecord();
+    if (!latestUser) return;
     const personalPatch = extractUserScopedSettings(nextSettings);
     const updatedUser: UserProfile = {
-      ...currentUser,
+      ...latestUser,
       User_Settings: personalPatch,
     };
     setAuthUser(updatedUser);
     setDb(updateUserProfile(updatedUser));
-    if (currentUser.Role === 'Admin') {
+    syncMyProfileToServer(updatedUser);
+    if (latestUser.Role === 'Admin') {
       setDb(updateInstansiSettings(nextSettings));
     }
   };
 
   const handleSaveSettings = (nextSettings: InstansiSettings) => {
-    if (currentUser && currentUser.Role !== 'Admin') {
+    const latestUser = getLatestUserRecord();
+    if (latestUser && latestUser.Role !== 'Admin') {
       handleSaveUserSettings(nextSettings);
       return;
+    }
+    if (latestUser && latestUser.Role === 'Admin') {
+      const updatedAdmin: UserProfile = {
+        ...latestUser,
+        User_Settings: extractUserScopedSettings(nextSettings),
+      };
+      setAuthUser(updatedAdmin);
+      updateUserProfile(updatedAdmin, true);
+      syncMyProfileToServer(updatedAdmin);
     }
     setDb(updateInstansiSettings(nextSettings));
   };
@@ -582,29 +671,32 @@ export default function App() {
     nextLinks: GoogleDriveTarget[],
     nextActiveId: string,
   ) => {
-    if (!currentUser) return;
+    const latestUser = getLatestUserRecord();
+    if (!latestUser) return;
     const stampedLinks = nextLinks.map((d) => ({
       ...d,
-      ownerUserId: d.ownerUserId || currentUser.ID_User,
+      ownerUserId: d.ownerUserId || latestUser.ID_User,
     }));
     const updatedUser: UserProfile = {
-      ...currentUser,
+      ...latestUser,
       Google_Drive_Links: stampedLinks,
       Active_Drive_Id: nextActiveId,
     };
     const nextDb = updateUserProfile(updatedUser);
     setAuthUser(updatedUser);
+    syncMyProfileToServer(updatedUser);
 
-    if (currentUser.Role === 'Admin') {
+    if (latestUser.Role === 'Admin') {
+      const latestGlobal = loadDatabase().settings;
       const mergedGlobalLinks = buildMergedSettingsDriveLinks(
-        currentUser.ID_User,
+        latestUser.ID_User,
         stampedLinks,
-        db.settings.GOOGLE_DRIVE_LINKS || [],
+        latestGlobal.GOOGLE_DRIVE_LINKS || [],
         true,
       );
       setDb(
         updateInstansiSettings({
-          ...db.settings,
+          ...latestGlobal,
           GOOGLE_DRIVE_LINKS: mergedGlobalLinks,
           ACTIVE_DRIVE_ID: nextActiveId,
         }),
@@ -940,46 +1032,72 @@ export default function App() {
               onNotify={showToast}
             />
           )}
+          {currentUser.Role !== 'Admin' && filteredBaseNav.length === 0 && (
+            <section
+              data-testid="no-menus-assigned-card"
+              className="bg-white border border-slate-200 rounded-2xl p-8 text-center space-y-3 max-w-xl mx-auto mt-8"
+            >
+              <div className="w-12 h-12 rounded-2xl bg-amber-100 text-amber-800 flex items-center justify-center mx-auto">
+                <AlertCircle className="w-6 h-6" aria-hidden="true" />
+              </div>
+              <h2 className="text-lg font-extrabold text-slate-900">
+                Menu Belum Diaktifkan oleh Administrator
+              </h2>
+              <p className="text-sm text-slate-600 leading-relaxed">
+                Seluruh menu navigasi pada akun Anda saat ini sedang dibatasi atau dinonaktifkan oleh Administrator Office. Hubungi Admin Office untuk mengaktifkan kembali menu yang Anda butuhkan.
+              </p>
+            </section>
+          )}
         </main>
       </div>
 
       {/* Bottom Navigation Mobile */}
-      <nav
-        aria-label="Navigasi bawah seluler"
-        className={`md:hidden fixed bottom-0 inset-x-0 bg-white border-t border-slate-200 z-30 ${
-          navItems.length > 6
-            ? 'flex overflow-x-auto'
-            : navItems.length === 6
-              ? 'grid grid-cols-6'
-              : 'grid grid-cols-5'
-        } py-1.5 px-1 text-[10px] font-semibold text-slate-600 no-print`}
-      >
-        {navItems.map((item) => {
-          const isActive = activeTab === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => {
-                if (item.id === 'input') {
-                  setInputInitialMode('single');
-                }
-                setActiveTab(item.id);
-              }}
-              className={`flex flex-col items-center justify-center gap-0.5 py-1 rounded-lg cursor-pointer transition ${
-                navItems.length > 6 ? 'min-w-[60px] flex-1' : ''
-              } ${isActive ? 'text-blue-900 font-bold' : 'text-slate-500'}`}
-            >
-              <span
-                className={`p-1 rounded-lg ${isActive ? 'bg-blue-50 text-blue-900' : ''}`}
+      {navItems.length > 0 && (
+        <nav
+          aria-label="Navigasi bawah seluler"
+          className={`md:hidden fixed bottom-0 inset-x-0 bg-white border-t border-slate-200 z-30 ${
+            navItems.length > 6
+              ? 'flex overflow-x-auto'
+              : navItems.length === 6
+                ? 'grid grid-cols-6'
+                : navItems.length === 5
+                  ? 'grid grid-cols-5'
+                  : navItems.length === 4
+                    ? 'grid grid-cols-4'
+                    : navItems.length === 3
+                      ? 'grid grid-cols-3'
+                      : navItems.length === 2
+                        ? 'grid grid-cols-2'
+                        : 'grid grid-cols-1'
+          } py-1.5 px-1 text-[10px] font-semibold text-slate-600 no-print`}
+        >
+          {navItems.map((item) => {
+            const isActive = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  if (item.id === 'input') {
+                    setInputInitialMode('single');
+                  }
+                  setActiveTab(item.id);
+                }}
+                className={`flex flex-col items-center justify-center gap-0.5 py-1 rounded-lg cursor-pointer transition ${
+                  navItems.length > 6 ? 'min-w-[60px] flex-1' : ''
+                } ${isActive ? 'text-blue-900 font-bold' : 'text-slate-500'}`}
               >
-                {item.icon}
-              </span>
-              <span className="truncate max-w-full">{item.mobileLabel}</span>
-            </button>
-          );
-        })}
-      </nav>
+                <span
+                  className={`p-1 rounded-lg ${isActive ? 'bg-blue-50 text-blue-900' : ''}`}
+                >
+                  {item.icon}
+                </span>
+                <span className="truncate max-w-full">{item.mobileLabel}</span>
+              </button>
+            );
+          })}
+        </nav>
+      )}
 
       {/* Toast Notification */}
       {toast && (

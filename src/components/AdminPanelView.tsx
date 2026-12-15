@@ -387,7 +387,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     idUser: string,
     patch: Record<string, unknown>,
     successMsg: string,
-  ) => {
+  ): Promise<boolean> => {
     try {
       const res = await fetch(`/api/admin/users/${encodeURIComponent(idUser)}`, {
         method: 'PATCH',
@@ -404,12 +404,14 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       };
       if (!res.ok || !data.success || !data.users) {
         onNotify(data.message || 'Gagal memperbarui akun.', true);
-        return;
+        return false;
       }
       onUsersSynced(data.users);
       onNotify(successMsg);
+      return true;
     } catch {
       onNotify('Gagal menghubungi server.', true);
+      return false;
     }
   };
 
@@ -526,7 +528,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     }
   };
 
-  const managedPegawai = usersList.filter((u) => u.Role !== 'Admin');
+  const managedPegawai = uniqueUsersList.filter((u) => u.Role !== 'Admin');
   const activeCount = managedPegawai.filter(
     (u) => checkAccountSubscriptionStatus(u).allowed,
   ).length;
@@ -962,6 +964,29 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                           {u.Jabatan} · {u.Unit_Kerja} · NIP.{' '}
                           <span className="font-mono tabular-nums">{u.NIP}</span>
                         </p>
+                        {!isAdmin && (
+                          <div
+                            data-testid={`user-active-menus-${u.Username}`}
+                            className="flex flex-wrap items-center gap-1 mt-2"
+                          >
+                            {effectiveMenus.length === 0 ? (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded bg-rose-50 border border-rose-200 text-rose-700 text-[10px] font-bold">
+                                Semua Menu Dinonaktifkan
+                              </span>
+                            ) : (
+                              MENU_PERMISSION_OPTIONS.filter((opt) =>
+                                effectiveMenus.includes(opt.key),
+                              ).map((opt) => (
+                                <span
+                                  key={opt.key}
+                                  className="inline-flex items-center px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700 text-[10px] font-semibold"
+                                >
+                                  {opt.label}
+                                </span>
+                              ))
+                            )}
+                          </div>
+                        )}
                       </div>
 
                       {!isAdmin && (
@@ -1187,13 +1212,15 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                           <button
                             type="button"
                             data-testid={`btn-save-menus-${u.Username}`}
-                            onClick={() => {
-                              void handlePatchUser(
+                            onClick={async () => {
+                              const ok = await handlePatchUser(
                                 u.ID_User,
                                 { allowedMenus: menuDrafts },
                                 `Hak akses menu untuk ${u.Nama_Lengkap} disimpan (${menuDrafts.length} menu aktif).`,
                               );
-                              setMenuEditUserId('');
+                              if (ok) {
+                                setMenuEditUserId('');
+                              }
                             }}
                             className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
                           >

@@ -37,6 +37,7 @@ import {
   hydrateAuthUsersFromList,
   hydrateSingleAuthUser,
   listAllUsers,
+  markUserSyncedToRemote,
 } from './authServer.ts';
 import {
   getServerMonthlyPriceIdr,
@@ -124,8 +125,11 @@ function parseJsonDriveLinks(raw: unknown): GoogleDriveTarget[] | undefined {
   return undefined;
 }
 
-async function upsertUsersRowsSafe(client: SupabaseClient, rows: SupabaseUserUpsertRow[]) {
-  if (!rows.length) return null;
+async function upsertUsersRowsSafe(
+  client: SupabaseClient,
+  rows: SupabaseUserUpsertRow[],
+): Promise<{ error: { code?: string; message: string } | null; usedFallback: boolean }> {
+  if (!rows.length) return { error: null, usedFallback: false };
   const { error } = await client.from('ekinerja_users').upsert(rows);
   if (error && classifySupabaseSchemaColumnError(error.code, error.message)) {
     console.warn(
@@ -142,9 +146,9 @@ async function upsertUsersRowsSafe(client: SupabaseClient, rows: SupabaseUserUps
       }) => rest,
     );
     const fallback = await client.from('ekinerja_users').upsert(coreRows);
-    return fallback.error;
+    return { error: fallback.error, usedFallback: true };
   }
-  return error;
+  return { error, usedFallback: false };
 }
 
 interface DbRhkRow {
@@ -444,7 +448,7 @@ export async function seedSupabaseDatabase(client: SupabaseClient): Promise<Ekin
     Jabatan_Penilai: '',
   }));
 
-  const uErr = await upsertUsersRowsSafe(client, seedUserRows);
+  const { error: uErr } = await upsertUsersRowsSafe(client, seedUserRows);
   if (uErr) throw new Error('Gagal menyimpan data pengguna awal ke Supabase.', { cause: uErr });
 
   if (seed.rhk.length) {
@@ -567,8 +571,21 @@ export async function fetchSupabaseDatabase(): Promise<EkinerjaDatabase | null> 
     return seedSupabaseDatabase(client);
   }
 
+  const hasAllowedMenusCol = userRows.some((u) =>
+    Object.prototype.hasOwnProperty.call(u, 'allowed_menus'),
+  );
+  const hasUserSettingsCol = userRows.some((u) =>
+    Object.prototype.hasOwnProperty.call(u, 'user_settings'),
+  );
+  const hasDriveLinksCol = userRows.some((u) =>
+    Object.prototype.hasOwnProperty.call(u, 'google_drive_links'),
+  );
+  const hasActiveDriveCol = userRows.some((u) =>
+    Object.prototype.hasOwnProperty.call(u, 'active_drive_id'),
+  );
+
   const hashesById: Record<string, string> = {};
-  const users: UserProfile[] = userRows.map((u) => {
+  const parsedUsers: UserProfile[] = userRows.map((u) => {
     if (u.password_hash) hashesById[u.id_user] = u.password_hash;
     return {
       ID_User: u.id_user,
@@ -592,7 +609,15 @@ export async function fetchSupabaseDatabase(): Promise<EkinerjaDatabase | null> 
     };
   });
 
-  hydrateAuthUsersFromList(users, hashesById);
+  hydrateAuthUsersFromList(parsedUsers, hashesById, {
+    preserveMissingAllowedMenus: !hasAllowedMenusCol,
+    preserveMissingUserSettings: !hasUserSettingsCol,
+    preserveMissingDriveLinks: !hasDriveLinksCol,
+    preserveMissingActiveDriveId: !hasActiveDriveCol,
+  });
+
+  const hydratedById = new Map(listAllUsers().map((u) => [u.ID_User, u]));
+  const users: UserProfile[] = parsedUsers.map((u) => hydratedById.get(u.ID_User) || u);
 
   const rhk: MasterRHK[] = ((rhkRes.data || []) as DbRhkRow[]).map((r) => ({
     ID_RHK: r.id_rhk,
@@ -756,7 +781,10 @@ export async function fetchSupabaseDatabase(): Promise<EkinerjaDatabase | null> 
   return { users, rhk, realisasi, attachments, finalizedReports, orders, messages, settings };
 }
 
-export async function syncFullDatabaseToSupabase(db: EkinerjaDatabase): Promise<void> {
+export async function syncFullDatabaseToSupabase(
+  db: EkinerjaDatabase,
+  actorUserId?: string,
+): Promise<void> {
   return enqueueSupabaseWrite(async () => {
     const client = getSupabaseClient();
     if (!client) return;
@@ -770,15 +798,21 @@ export async function syncFullDatabaseToSupabase(db: EkinerjaDatabase): Promise<
     const { rows: userUpsertRows, validUserIds, idRemap } = prepareSupabaseUserRows({
       serverUsers: listAllUsers(),
       clientUsers: db.users,
+      actorUserId,
       remoteExisting,
       getPasswordHash: getUserPasswordHash,
     });
 
     if (userUpsertRows.length) {
-      const error = await upsertUsersRowsSafe(client, userUpsertRows);
+      const { error, usedFallback } = await upsertUsersRowsSafe(client, userUpsertRows);
       if (error) {
         console.error('Supabase ekinerja_users upsert error detail:', error);
         throw new Error('Gagal menyimpan pengguna ke Supabase.', { cause: error });
+      }
+      if (!usedFallback) {
+        for (const r of userUpsertRows) {
+          markUserSyncedToRemote(r.id_user, { menusSynced: true, settingsSynced: true });
+        }
       }
     }
 
@@ -1059,8 +1093,12 @@ export async function upsertSingleUserToSupabase(user: UserProfile): Promise<voi
     user_settings: sanitizeUserSettings(user.User_Settings) || {},
     updated_at: new Date().toISOString(),
   };
-  const error = await upsertUsersRowsSafe(client, [row]);
-  if (error) console.warn('Supabase upsert user warning:', error.message);
+  const { error, usedFallback } = await upsertUsersRowsSafe(client, [row]);
+  if (error) {
+    console.warn('Supabase upsert user warning:', error.message);
+  } else if (!usedFallback) {
+    markUserSyncedToRemote(user.ID_User, { menusSynced: true, settingsSynced: true });
+  }
 }
 
 export async function deleteUserFromSupabase(idUser: string): Promise<void> {
@@ -1138,8 +1176,11 @@ export async function syncScopedUserDataToSupabase(
         Active_Drive_Id: userRow.active_drive_id,
         User_Settings: mergedUserSettings,
       });
-      const error = await upsertUsersRowsSafe(client, [userRow]);
+      const { error, usedFallback } = await upsertUsersRowsSafe(client, [userRow]);
       if (error) throw new Error('Gagal menyinkronkan profil pengguna ke Supabase.', { cause: error });
+      if (!usedFallback) {
+        markUserSyncedToRemote(idUser, { settingsSynced: true });
+      }
     }
 
     if (effectiveUser?.Role === 'Admin') {

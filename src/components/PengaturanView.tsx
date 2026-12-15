@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Building2,
   Check,
@@ -115,14 +115,47 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({
     }
   };
 
+  const profileSig = JSON.stringify([
+    currentUser.ID_User,
+    currentUser.Nama_Lengkap,
+    currentUser.NIP,
+    currentUser.Jabatan,
+    currentUser.Unit_Kerja,
+  ]);
+  const lastProfileSigRef = useRef<string>(profileSig);
+
   useEffect(() => {
+    if (lastProfileSigRef.current === profileSig) return;
+    lastProfileSigRef.current = profileSig;
     setNama(currentUser.Nama_Lengkap);
     setNip(currentUser.NIP);
     setJabatan(currentUser.Jabatan);
     setUnit(currentUser.Unit_Kerja);
-  }, [currentUser]);
+  }, [profileSig, currentUser]);
+
+  const settingsSig = JSON.stringify([
+    currentUser.ID_User,
+    settings.NAMA_INSTANSI,
+    settings.ALAMAT_KOP,
+    settings.JUDUL_LAPORAN,
+    settings.TEMPAT_TTD,
+    settings.LOGO_KIRI_BASE64,
+    settings.LOGO_KANAN_BASE64,
+    settings.PAPER_SIZE || 'A4',
+    settings.PAPER_ORIENTATION || 'portrait',
+    settings.PAPER_MARGIN_MM ?? 15,
+    settings.GEOTAG_LOGO_BASE64 || '',
+    settings.GEOTAG_LABEL || '',
+    settings.GEOTAG_POSITION || 'bottom-left',
+    settings.GEOTAG_SHOW_LOGO ?? true,
+    settings.GEOTAG_SHOW_COORDS ?? true,
+    settings.GEOTAG_SHOW_TIMESTAMP ?? true,
+  ]);
+  const lastSettingsSigRef = useRef<string>(settingsSig);
 
   useEffect(() => {
+    if (lastSettingsSigRef.current === settingsSig) return;
+    lastSettingsSigRef.current = settingsSig;
     setNamaInstansi(settings.NAMA_INSTANSI);
     setAlamatKop(settings.ALAMAT_KOP);
     setJudulLaporan(settings.JUDUL_LAPORAN);
@@ -133,12 +166,12 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({
     setPaperOrientation(settings.PAPER_ORIENTATION || 'portrait');
     setPaperMarginMm(settings.PAPER_MARGIN_MM ?? 15);
     setGeotagLogo(settings.GEOTAG_LOGO_BASE64 || '');
-    setGeotagLabel(settings.GEOTAG_LABEL || 'Sekolah Rakyat Terintegrasi 16 Bandung');
+    setGeotagLabel(settings.GEOTAG_LABEL || currentUser.Unit_Kerja || 'Sekolah Rakyat Terintegrasi 16 Bandung');
     setGeotagPos(settings.GEOTAG_POSITION || 'bottom-left');
     setGeotagShowLogo(settings.GEOTAG_SHOW_LOGO ?? true);
     setGeotagShowCoords(settings.GEOTAG_SHOW_COORDS ?? true);
     setGeotagShowTimestamp(settings.GEOTAG_SHOW_TIMESTAMP ?? true);
-  }, [settings]);
+  }, [settingsSig, settings, currentUser.Unit_Kerja]);
 
   const handleProfileSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -152,6 +185,13 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({
     onNotify('Biodata pribadi berhasil diperbarui.');
   };
 
+  const applyLogoValue = (side: 'kiri' | 'kanan' | 'geotag', dataUrl: string) => {
+    if (side === 'kiri') setLogoKiri(dataUrl);
+    else if (side === 'kanan') setLogoKanan(dataUrl);
+    else setGeotagLogo(dataUrl);
+    onNotify(`Logo ${side} siap disimpan. Klik tombol Simpan di bawah untuk menerapkan permanen.`);
+  };
+
   const handleLogoUpload = (
     e: React.ChangeEvent<HTMLInputElement>,
     side: 'kiri' | 'kanan' | 'geotag',
@@ -160,27 +200,44 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({
     e.target.value = '';
     if (!file) return;
     const reader = new FileReader();
+    reader.onerror = () => {
+      onNotify(`Gagal membaca berkas gambar logo ${side}.`, true);
+    };
     reader.onload = (ev) => {
+      const rawDataUrl = typeof ev.target?.result === 'string' ? ev.target.result : '';
+      if (!rawDataUrl) return;
+      if (file.type === 'image/svg+xml' && rawDataUrl.length < 300_000) {
+        applyLogoValue(side, rawDataUrl);
+        return;
+      }
       const img = new Image();
       img.onload = () => {
-        const canvas = document.createElement('canvas');
-        const MAX_DIM = 220;
-        const scale = Math.min(1, MAX_DIM / Math.max(img.width, img.height));
-        canvas.width = Math.round(img.width * scale);
-        canvas.height = Math.round(img.height * scale);
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          const resized = canvas.toDataURL('image/png');
-          if (side === 'kiri') setLogoKiri(resized);
-          else if (side === 'kanan') setLogoKanan(resized);
-          else setGeotagLogo(resized);
-          onNotify(`Logo ${side} siap disimpan.`);
+        try {
+          const canvas = document.createElement('canvas');
+          const MAX_DIM = 320;
+          const maxSide = Math.max(img.width || 1, img.height || 1);
+          const scale = Math.min(1, MAX_DIM / maxSide);
+          canvas.width = Math.max(1, Math.round((img.width || MAX_DIM) * scale));
+          canvas.height = Math.max(1, Math.round((img.height || MAX_DIM) * scale));
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            applyLogoValue(side, canvas.toDataURL('image/png'));
+          } else {
+            applyLogoValue(side, rawDataUrl);
+          }
+        } catch {
+          applyLogoValue(side, rawDataUrl);
         }
       };
-      if (typeof ev.target?.result === 'string') {
-        img.src = ev.target.result;
-      }
+      img.onerror = () => {
+        if (rawDataUrl.startsWith('data:image/')) {
+          applyLogoValue(side, rawDataUrl);
+        } else {
+          onNotify(`Format gambar logo ${side} tidak didukung.`, true);
+        }
+      };
+      img.src = rawDataUrl;
     };
     reader.readAsDataURL(file);
   };

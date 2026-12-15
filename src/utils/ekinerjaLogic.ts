@@ -1447,9 +1447,85 @@ export interface SupabaseUserUpsertRow {
   updated_at: string;
 }
 
+export interface PendingProfileSyncPayload {
+  ID_User: string;
+  Nama_Lengkap: string;
+  NIP: string;
+  Jabatan: string;
+  Unit_Kerja: string;
+  Email?: string;
+  User_Settings?: UserInstansiSettings;
+  Google_Drive_Links?: GoogleDriveTarget[];
+  Active_Drive_Id?: string;
+  queuedAt: string;
+}
+
+export function mergeServerUserPreservingPending(
+  serverUser: UserProfile,
+  pending?: PendingProfileSyncPayload | null,
+  localFallback?: UserProfile | null,
+): UserProfile {
+  const hasServerSettings = Boolean(
+    serverUser.User_Settings && Object.keys(serverUser.User_Settings).length > 0,
+  );
+  const hasLocalSettings = Boolean(
+    localFallback?.User_Settings && Object.keys(localFallback.User_Settings).length > 0,
+  );
+  const hasServerDrive =
+    Array.isArray(serverUser.Google_Drive_Links) && serverUser.Google_Drive_Links.length > 0;
+  const hasLocalDrive =
+    Array.isArray(localFallback?.Google_Drive_Links) && localFallback.Google_Drive_Links.length > 0;
+
+  if (pending && pending.ID_User === serverUser.ID_User) {
+    return {
+      ...serverUser,
+      Nama_Lengkap: pending.Nama_Lengkap,
+      NIP: pending.NIP,
+      Jabatan: pending.Jabatan,
+      Unit_Kerja: pending.Unit_Kerja,
+      Email: pending.Email !== undefined ? pending.Email : serverUser.Email,
+      User_Settings:
+        pending.User_Settings !== undefined
+          ? pending.User_Settings
+          : hasServerSettings
+            ? serverUser.User_Settings
+            : hasLocalSettings
+              ? localFallback?.User_Settings
+              : serverUser.User_Settings,
+      Google_Drive_Links: Array.isArray(pending.Google_Drive_Links)
+        ? pending.Google_Drive_Links
+        : hasServerDrive
+          ? serverUser.Google_Drive_Links
+          : hasLocalDrive
+            ? localFallback?.Google_Drive_Links
+            : serverUser.Google_Drive_Links,
+      Active_Drive_Id:
+        pending.Active_Drive_Id !== undefined
+          ? pending.Active_Drive_Id
+          : serverUser.Active_Drive_Id || localFallback?.Active_Drive_Id || '',
+    };
+  }
+
+  return {
+    ...serverUser,
+    User_Settings: hasServerSettings
+      ? serverUser.User_Settings
+      : hasLocalSettings
+        ? localFallback?.User_Settings
+        : serverUser.User_Settings,
+    Google_Drive_Links: hasServerDrive
+      ? serverUser.Google_Drive_Links
+      : hasLocalDrive
+        ? localFallback?.Google_Drive_Links
+        : serverUser.Google_Drive_Links,
+    Active_Drive_Id: serverUser.Active_Drive_Id || localFallback?.Active_Drive_Id || '',
+  };
+}
+
 export function prepareSupabaseUserRows(params: {
   serverUsers: UserProfile[];
   clientUsers: UserProfile[];
+  actorUserId?: string;
   remoteExisting?: Array<{
     id_user: string;
     username?: string | null;
@@ -1490,20 +1566,44 @@ export function prepareSupabaseUserRows(params: {
     if (!cu?.ID_User) continue;
     const sv = serverById.get(cu.ID_User);
     if (sv) {
-      mergedById.set(cu.ID_User, {
-        ...cu,
-        Role: sv.Role,
-        Expires_At: sv.Expires_At,
-        Is_Active: sv.Is_Active,
-        Paket_Sewa: sv.Paket_Sewa,
-        Allowed_Menus: sv.Allowed_Menus !== undefined ? sv.Allowed_Menus : cu.Allowed_Menus,
-        Google_Drive_Links: Array.isArray(cu.Google_Drive_Links)
-          ? cu.Google_Drive_Links
-          : sv.Google_Drive_Links,
-        Active_Drive_Id: cu.Active_Drive_Id !== undefined ? cu.Active_Drive_Id : sv.Active_Drive_Id,
-        User_Settings:
-          cu.User_Settings !== undefined ? cu.User_Settings : sv.User_Settings,
-      });
+      const isOtherExistingUser = Boolean(params.actorUserId && cu.ID_User !== params.actorUserId);
+      if (isOtherExistingUser) {
+        const hasServerSettings = Boolean(
+          sv.User_Settings && Object.keys(sv.User_Settings).length > 0,
+        );
+        const hasServerDrive =
+          Array.isArray(sv.Google_Drive_Links) && sv.Google_Drive_Links.length > 0;
+        mergedById.set(cu.ID_User, {
+          ...sv,
+          User_Settings: hasServerSettings
+            ? sv.User_Settings
+            : cu.User_Settings !== undefined
+              ? cu.User_Settings
+              : sv.User_Settings,
+          Google_Drive_Links: hasServerDrive
+            ? sv.Google_Drive_Links
+            : Array.isArray(cu.Google_Drive_Links)
+              ? cu.Google_Drive_Links
+              : sv.Google_Drive_Links,
+          Active_Drive_Id: sv.Active_Drive_Id || cu.Active_Drive_Id || '',
+        });
+      } else {
+        mergedById.set(cu.ID_User, {
+          ...cu,
+          Role: sv.Role,
+          Expires_At: sv.Expires_At,
+          Is_Active: sv.Is_Active,
+          Paket_Sewa: sv.Paket_Sewa,
+          Allowed_Menus: sv.Allowed_Menus !== undefined ? sv.Allowed_Menus : cu.Allowed_Menus,
+          Google_Drive_Links: Array.isArray(cu.Google_Drive_Links)
+            ? cu.Google_Drive_Links
+            : sv.Google_Drive_Links,
+          Active_Drive_Id:
+            cu.Active_Drive_Id !== undefined ? cu.Active_Drive_Id : sv.Active_Drive_Id,
+          User_Settings:
+            cu.User_Settings !== undefined ? cu.User_Settings : sv.User_Settings,
+        });
+      }
     } else {
       mergedById.set(cu.ID_User, { ...cu });
     }
@@ -1658,7 +1758,7 @@ export function getFirstAllowedTab(
   for (const tab of ORDERED_SIDEBAR_TABS) {
     if (allowed.has(tab)) return tab;
   }
-  return 'pengaturan';
+  return 'dashboard';
 }
 
 export function extractGoogleDriveFolderId(rawUrlOrId: string): string | null {

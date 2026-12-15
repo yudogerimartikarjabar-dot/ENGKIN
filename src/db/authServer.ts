@@ -10,6 +10,7 @@ import { INITIAL_EKINERJA_DB } from '../utils/seedData.ts';
 import {
   addMonthsToIsoDate,
   checkAccountSubscriptionStatus,
+  DEFAULT_PEGAWAI_MENUS,
   sanitizeAllowedMenus,
   sanitizeUserSettings,
 } from '../utils/ekinerjaLogic.ts';
@@ -37,12 +38,38 @@ interface StoredUserRecord {
 }
 
 const memoryUsers = new Map<string, StoredUserRecord>();
+const pendingMenuSyncIds = new Set<string>();
+const pendingSettingsSyncIds = new Set<string>();
+const deletedUserIds = new Set<string>();
+
+export function markUserSyncedToRemote(
+  idUser: string,
+  opts?: { menusSynced?: boolean; settingsSynced?: boolean },
+): void {
+  if (!idUser) return;
+  if (opts?.menusSynced) pendingMenuSyncIds.delete(idUser);
+  if (opts?.settingsSynced) pendingSettingsSyncIds.delete(idUser);
+}
+
+export function resetPendingSyncMarkers(): void {
+  pendingMenuSyncIds.clear();
+  pendingSettingsSyncIds.clear();
+  deletedUserIds.clear();
+}
 
 function ensureInitialSeedUsers() {
   if (memoryUsers.size > 0) return;
   for (const u of INITIAL_EKINERJA_DB.users) {
     memoryUsers.set(u.Username.toLowerCase(), {
-      profile: structuredClone(u),
+      profile: {
+        ...structuredClone(u),
+        Allowed_Menus:
+          u.Role === 'Admin'
+            ? undefined
+            : u.Allowed_Menus !== undefined
+              ? u.Allowed_Menus
+              : [...DEFAULT_PEGAWAI_MENUS],
+      },
       passwordHash: '',
     });
   }
@@ -190,11 +217,18 @@ export function hydrateSingleAuthUser(profile: UserProfile): UserProfile {
   const nextProfile: UserProfile = {
     ...existing?.profile,
     ...profile,
+    Allowed_Menus:
+      profile.Role === 'Admin'
+        ? undefined
+        : profile.Allowed_Menus !== undefined
+          ? sanitizeAllowedMenus(profile.Allowed_Menus)
+          : existing?.profile?.Allowed_Menus,
     User_Settings:
       profile.User_Settings !== undefined
         ? sanitizeUserSettings(profile.User_Settings)
         : existing?.profile?.User_Settings,
   };
+  pendingSettingsSyncIds.add(profile.ID_User);
   for (const [oldKey, rec] of memoryUsers.entries()) {
     if (rec.profile.ID_User === profile.ID_User && oldKey !== key) {
       memoryUsers.delete(oldKey);
@@ -217,17 +251,32 @@ export function hasConfiguredAdmin(): boolean {
   return false;
 }
 
+export interface HydrateUsersOptions {
+  preserveMissingAllowedMenus?: boolean;
+  preserveMissingUserSettings?: boolean;
+  preserveMissingDriveLinks?: boolean;
+  preserveMissingActiveDriveId?: boolean;
+  forceReplace?: boolean;
+}
+
 export function hydrateAuthUsersFromList(
   users: UserProfile[],
   hashesById?: Record<string, string>,
+  opts?: HydrateUsersOptions,
 ): void {
   ensureInitialSeedUsers();
+  if (opts?.forceReplace) {
+    resetPendingSyncMarkers();
+  }
   for (const u of users) {
     if (!u?.ID_User) continue;
+    if (!opts?.forceReplace && deletedUserIds.has(u.ID_User)) continue;
     const key = (u.Username || u.ID_User).trim().toLowerCase();
     let carriedHash = hashesById?.[u.ID_User] || '';
+    let prevById: UserProfile | undefined;
     for (const [oldKey, rec] of memoryUsers.entries()) {
       if (rec.profile.ID_User === u.ID_User) {
+        prevById = rec.profile;
         if (!carriedHash && rec.passwordHash) {
           carriedHash = rec.passwordHash;
         }
@@ -237,8 +286,73 @@ export function hydrateAuthUsersFromList(
       }
     }
     const existing = memoryUsers.get(key);
+    const prevProfile = prevById || existing?.profile;
+
+    const keepLocalMenus =
+      !opts?.forceReplace &&
+      Boolean(prevProfile) &&
+      (pendingMenuSyncIds.has(u.ID_User) || Boolean(opts?.preserveMissingAllowedMenus));
+    const keepLocalSettings =
+      !opts?.forceReplace &&
+      Boolean(prevProfile) &&
+      (pendingSettingsSyncIds.has(u.ID_User) || Boolean(opts?.preserveMissingUserSettings));
+    const keepLocalDrive =
+      !opts?.forceReplace &&
+      Boolean(prevProfile) &&
+      (pendingSettingsSyncIds.has(u.ID_User) || Boolean(opts?.preserveMissingDriveLinks));
+    const keepLocalActiveDrive =
+      !opts?.forceReplace &&
+      Boolean(prevProfile) &&
+      (pendingSettingsSyncIds.has(u.ID_User) || Boolean(opts?.preserveMissingActiveDriveId));
+
+    const resolvedMenus =
+      u.Role === 'Admin'
+        ? undefined
+        : keepLocalMenus && prevProfile?.Allowed_Menus !== undefined
+          ? prevProfile.Allowed_Menus
+          : u.Allowed_Menus !== undefined
+            ? sanitizeAllowedMenus(u.Allowed_Menus)
+            : prevProfile?.Allowed_Menus;
+
+    const mergedProfile: UserProfile = {
+      ...u,
+      Nama_Lengkap:
+        !opts?.forceReplace && pendingSettingsSyncIds.has(u.ID_User) && prevProfile?.Nama_Lengkap
+          ? prevProfile.Nama_Lengkap
+          : u.Nama_Lengkap,
+      NIP:
+        !opts?.forceReplace && pendingSettingsSyncIds.has(u.ID_User) && prevProfile?.NIP
+          ? prevProfile.NIP
+          : u.NIP,
+      Jabatan:
+        !opts?.forceReplace && pendingSettingsSyncIds.has(u.ID_User) && prevProfile?.Jabatan
+          ? prevProfile.Jabatan
+          : u.Jabatan,
+      Unit_Kerja:
+        !opts?.forceReplace && pendingSettingsSyncIds.has(u.ID_User) && prevProfile?.Unit_Kerja
+          ? prevProfile.Unit_Kerja
+          : u.Unit_Kerja,
+      Email:
+        !opts?.forceReplace && pendingSettingsSyncIds.has(u.ID_User) && prevProfile?.Email !== undefined
+          ? prevProfile.Email
+          : u.Email,
+      Allowed_Menus: resolvedMenus,
+      User_Settings:
+        keepLocalSettings && prevProfile?.User_Settings !== undefined
+          ? prevProfile.User_Settings
+          : u.User_Settings,
+      Google_Drive_Links:
+        keepLocalDrive && prevProfile?.Google_Drive_Links !== undefined
+          ? prevProfile.Google_Drive_Links
+          : u.Google_Drive_Links,
+      Active_Drive_Id:
+        keepLocalActiveDrive && prevProfile?.Active_Drive_Id !== undefined
+          ? prevProfile.Active_Drive_Id
+          : u.Active_Drive_Id,
+    };
+
     memoryUsers.set(key, {
-      profile: { ...u },
+      profile: mergedProfile,
       passwordHash: carriedHash || existing?.passwordHash || '',
     });
   }
@@ -336,6 +450,7 @@ export function createManagedUser(input: {
       : addMonthsToIsoDate(todayIso, Math.max(1, Number(input.durationMonths || 1)));
 
   const sanitizedMenus = sanitizeAllowedMenus(input.allowedMenus);
+  const effectiveMenus = sanitizedMenus !== undefined ? sanitizedMenus : [...DEFAULT_PEGAWAI_MENUS];
 
   const profile: UserProfile = {
     ID_User: `USR-${Date.now().toString().slice(-6)}`,
@@ -349,7 +464,7 @@ export function createManagedUser(input: {
     Expires_At: expiresAt,
     Is_Active: true,
     Paket_Sewa: input.paketSewa?.trim() || 'Bulanan',
-    Allowed_Menus: sanitizedMenus,
+    Allowed_Menus: effectiveMenus,
     Google_Drive_Links: [],
     Active_Drive_Id: '',
     Nama_Penilai: '',
@@ -358,6 +473,9 @@ export function createManagedUser(input: {
   };
 
   const passwordHash = hashPasswordScrypt(input.password);
+  deletedUserIds.delete(profile.ID_User);
+  pendingMenuSyncIds.add(profile.ID_User);
+  pendingSettingsSyncIds.add(profile.ID_User);
   memoryUsers.set(cleanUsername, { profile, passwordHash });
   return { profile, passwordHash };
 }
@@ -400,9 +518,24 @@ export function updateManagedUser(
   if (existing.profile.Role === 'Admin') {
     nextAllowedMenus = undefined;
   } else if (patch.allowedMenus === null) {
-    nextAllowedMenus = undefined;
+    nextAllowedMenus = [...DEFAULT_PEGAWAI_MENUS];
+    pendingMenuSyncIds.add(idUser);
   } else if (patch.allowedMenus !== undefined) {
-    nextAllowedMenus = sanitizeAllowedMenus(patch.allowedMenus);
+    nextAllowedMenus = sanitizeAllowedMenus(patch.allowedMenus) ?? [];
+    pendingMenuSyncIds.add(idUser);
+  }
+
+  if (
+    patch.userSettings !== undefined ||
+    patch.googleDriveLinks !== undefined ||
+    patch.activeDriveId !== undefined ||
+    patch.namaLengkap !== undefined ||
+    patch.nip !== undefined ||
+    patch.jabatan !== undefined ||
+    patch.unitKerja !== undefined ||
+    patch.email !== undefined
+  ) {
+    pendingSettingsSyncIds.add(idUser);
   }
 
   const updatedProfile: UserProfile = {
@@ -451,6 +584,9 @@ export function updateManagedUser(
 export function deleteManagedUser(idUser: string): boolean {
   const existing = findUserById(idUser);
   if (!existing || existing.profile.Role === 'Admin') return false;
+  deletedUserIds.add(idUser);
+  pendingMenuSyncIds.delete(idUser);
+  pendingSettingsSyncIds.delete(idUser);
   return memoryUsers.delete(existing.profile.Username.toLowerCase());
 }
 

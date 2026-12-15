@@ -175,7 +175,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         rhkList={rhkList}
         realisasiList={realisasiList}
         referenceDateIso={monitorDate}
-        onSelectRecommendation={onApplyRecommendation}
+        onSelectRecommendation={canInput ? onApplyRecommendation : undefined}
       />
 
       {/* 4-Column KPI Strip */}

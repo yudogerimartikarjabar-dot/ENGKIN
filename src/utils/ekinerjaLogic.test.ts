@@ -51,6 +51,7 @@ import {
   matchBestRhk,
   MENU_PERMISSION_OPTIONS,
   mergeImportedRhkList,
+  mergeServerUserPreservingPending,
   normalizeGoogleDriveLink,
   parseAiMatchBulkResponse,
   parseAiMatchSingleResponse,
@@ -1483,6 +1484,359 @@ test('buildRhkAiCatalog, extractExcelContextForRhk, resolveMatchedRhkId, and AI 
   assert.equal(bulkParsed[1].row_id, 'BLK-2');
   assert.equal(bulkParsed[1].id_rhk, 'RHK-002');
 });
+
+test('non-admin accounts support zero menus, selective menu removal/addition, and never fall back to pengaturan when disabled', () => {
+  const noMenuUser = {
+    Role: 'Pegawai' as const,
+    Allowed_Menus: sanitizeAllowedMenus([]),
+  };
+  assert.deepEqual(noMenuUser.Allowed_Menus, []);
+  assert.equal(canAccessMenu(noMenuUser, 'pengaturan'), false);
+  assert.equal(canAccessMenu(noMenuUser, 'dashboard'), false);
+  assert.equal(canAccessMenu(noMenuUser, 'laporan'), false);
+  assert.equal(getFirstAllowedTab(noMenuUser), 'dashboard');
+
+  const onlyLaporanUser = {
+    Role: 'Pegawai' as const,
+    Allowed_Menus: sanitizeAllowedMenus(['laporan', 'drive_config']),
+  };
+  assert.equal(getFirstAllowedTab(onlyLaporanUser), 'laporan');
+  assert.equal(canAccessMenu(onlyLaporanUser, 'laporan'), true);
+  assert.equal(canAccessMenu(onlyLaporanUser, 'drive_config'), true);
+  assert.equal(canAccessMenu(onlyLaporanUser, 'pengaturan'), false);
+  assert.equal(canAccessMenu(onlyLaporanUser, 'input'), false);
+
+  // Re-adding dashboard & input preserves existing menus cleanly
+  const expandedUser = {
+    Role: 'Pegawai' as const,
+    Allowed_Menus: sanitizeAllowedMenus([...(onlyLaporanUser.Allowed_Menus || []), 'dashboard', 'input']),
+  };
+  assert.equal(getFirstAllowedTab(expandedUser), 'dashboard');
+  assert.equal(canAccessMenu(expandedUser, 'input'), true);
+  assert.equal(canAccessMenu(expandedUser, 'laporan'), true);
+});
+
+test('two admin-registered accounts keep completely independent Kop Surat, Paper, Logos, and Geotag settings', () => {
+  const adminGlobalSettings = {
+    NAMA_INSTANSI: 'DINAS PENDIDIKAN PUSAT ADMIN',
+    ALAMAT_KOP: 'Jl. Admin Pusat No. 1',
+    JUDUL_LAPORAN: 'LAPORAN PUSAT',
+    LOGO_KIRI_BASE64: 'data:image/png;base64,ADMIN_KIRI',
+    LOGO_KANAN_BASE64: 'data:image/png;base64,ADMIN_KANAN',
+    TEMPAT_TTD: 'Jakarta',
+    PAPER_SIZE: 'A4' as const,
+    PAPER_ORIENTATION: 'portrait' as const,
+    PAPER_MARGIN_MM: 15,
+    GEOTAG_LOGO_BASE64: 'data:image/png;base64,ADMIN_GEOTAG',
+    GEOTAG_LABEL: 'Admin Office',
+    GEOTAG_POSITION: 'bottom-left' as const,
+    GEOTAG_SHOW_LOGO: true,
+    GEOTAG_SHOW_COORDS: true,
+    GEOTAG_SHOW_TIMESTAMP: true,
+    OFFICE_CONTACT_NAME: 'Office Resmi',
+    MONTHLY_PRICE_IDR: 50000,
+    GOOGLE_DRIVE_LINKS: [],
+    ACTIVE_DRIVE_ID: '',
+  };
+
+  const instansiA = {
+    ID_User: 'USR-REG-A',
+    Role: 'Pegawai' as const,
+    Unit_Kerja: 'SMA Negeri 1 Bandung',
+    User_Settings: extractUserScopedSettings({
+      ...adminGlobalSettings,
+      NAMA_INSTANSI: 'PEMERINTAH PROVINSI JAWA BARAT\nSMA NEGERI 1 BANDUNG',
+      ALAMAT_KOP: 'Jl. Ir. H. Juanda No. 93 Bandung',
+      JUDUL_LAPORAN: 'LAPORAN KINERJA GURU',
+      LOGO_KIRI_BASE64: 'data:image/png;base64,LOGO_SMAN1_KIRI',
+      LOGO_KANAN_BASE64: 'data:image/png;base64,LOGO_SMAN1_KANAN',
+      TEMPAT_TTD: 'Bandung',
+      PAPER_SIZE: 'F4',
+      PAPER_ORIENTATION: 'landscape',
+      PAPER_MARGIN_MM: 20,
+      GEOTAG_LOGO_BASE64: 'data:image/png;base64,GEO_SMAN1',
+      GEOTAG_LABEL: 'SMAN 1 Bandung',
+    }),
+  };
+
+  const instansiB = {
+    ID_User: 'USR-REG-B',
+    Role: 'Pegawai' as const,
+    Unit_Kerja: 'Puskesmas Sukajadi',
+    User_Settings: extractUserScopedSettings({
+      ...adminGlobalSettings,
+      NAMA_INSTANSI: 'DINAS KESEHATAN KOTA\nPUSKESMAS SUKAJADI',
+      ALAMAT_KOP: 'Jl. Sukajadi No. 12',
+      JUDUL_LAPORAN: 'LAPORAN KINERJA TENAGA MEDIS',
+      LOGO_KIRI_BASE64: 'data:image/png;base64,LOGO_PKM_KIRI',
+      LOGO_KANAN_BASE64: '',
+      TEMPAT_TTD: 'Cimahi',
+      PAPER_SIZE: 'Letter',
+      PAPER_ORIENTATION: 'portrait',
+      PAPER_MARGIN_MM: 10,
+      GEOTAG_LOGO_BASE64: 'data:image/png;base64,GEO_PKM',
+      GEOTAG_LABEL: 'Puskesmas Sukajadi',
+    }),
+  };
+
+  const effA = getEffectiveUserSettings(instansiA, adminGlobalSettings);
+  const effB = getEffectiveUserSettings(instansiB, adminGlobalSettings);
+
+  assert.equal(effA.NAMA_INSTANSI, 'PEMERINTAH PROVINSI JAWA BARAT\nSMA NEGERI 1 BANDUNG');
+  assert.equal(effA.PAPER_SIZE, 'F4');
+  assert.equal(effA.PAPER_ORIENTATION, 'landscape');
+  assert.equal(effA.LOGO_KIRI_BASE64, 'data:image/png;base64,LOGO_SMAN1_KIRI');
+  assert.equal(effA.LOGO_KANAN_BASE64, 'data:image/png;base64,LOGO_SMAN1_KANAN');
+  assert.equal(effA.GEOTAG_LOGO_BASE64, 'data:image/png;base64,GEO_SMAN1');
+
+  assert.equal(effB.NAMA_INSTANSI, 'DINAS KESEHATAN KOTA\nPUSKESMAS SUKAJADI');
+  assert.equal(effB.PAPER_SIZE, 'Letter');
+  assert.equal(effB.PAPER_ORIENTATION, 'portrait');
+  assert.equal(effB.LOGO_KIRI_BASE64, 'data:image/png;base64,LOGO_PKM_KIRI');
+  assert.equal(effB.LOGO_KANAN_BASE64, '');
+  assert.equal(effB.GEOTAG_LOGO_BASE64, 'data:image/png;base64,GEO_PKM');
+});
+
+test('prepareSupabaseUserRows with actorUserId preserves other users authoritative Kop Surat and profile', () => {
+  const { rows } = prepareSupabaseUserRows({
+    actorUserId: 'USR-ADMIN-01',
+    serverUsers: [
+      {
+        ID_User: 'USR-ADMIN-01',
+        Username: 'admin',
+        Nama_Lengkap: 'Admin Lama',
+        NIP: '100',
+        Jabatan: 'Admin',
+        Unit_Kerja: 'Kantor Pusat',
+        Role: 'Admin',
+        Is_Active: true,
+        Nama_Penilai: '',
+        NIP_Penilai: '',
+        Jabatan_Penilai: '',
+      },
+      {
+        ID_User: 'USR-002',
+        Username: 'pegawai_a',
+        Nama_Lengkap: 'Pegawai Instansi Mandiri',
+        NIP: '199001012020011001',
+        Jabatan: 'Guru Ahli',
+        Unit_Kerja: 'SMA Negeri 2 Cimahi',
+        Role: 'Pegawai',
+        Is_Active: true,
+        Allowed_Menus: ['dashboard', 'laporan'],
+        User_Settings: {
+          NAMA_INSTANSI: 'SMA NEGERI 2 CIMAHI',
+          LOGO_KIRI_BASE64: 'data:image/png;base64,LOGO_SMAN2',
+          PAPER_SIZE: 'F4',
+        },
+        Google_Drive_Links: [
+          { id: 'DRV-2', label: 'Drive SMAN 2', folderUrl: 'https://drive.google.com/drive/folders/sman2folder', ownerUserId: 'USR-002' },
+        ],
+        Active_Drive_Id: 'DRV-2',
+        Nama_Penilai: '',
+        NIP_Penilai: '',
+        Jabatan_Penilai: '',
+      },
+    ],
+    clientUsers: [
+      {
+        ID_User: 'USR-ADMIN-01',
+        Username: 'admin',
+        Nama_Lengkap: 'Admin Baru',
+        NIP: '100',
+        Jabatan: 'Admin',
+        Unit_Kerja: 'Kantor Pusat Updated',
+        Role: 'Admin',
+        User_Settings: { NAMA_INSTANSI: 'PUSAT BARU' },
+        Nama_Penilai: '',
+        NIP_Penilai: '',
+        Jabatan_Penilai: '',
+      },
+      {
+        ID_User: 'USR-002',
+        Username: 'pegawai_a',
+        Nama_Lengkap: 'Stale Name From Admin Cache',
+        NIP: '999',
+        Jabatan: 'Stale Jabatan',
+        Unit_Kerja: 'Stale Unit',
+        Role: 'Pegawai',
+        Allowed_Menus: ['dashboard', 'input', 'laporan', 'pengaturan'],
+        User_Settings: { NAMA_INSTANSI: 'STALE KOP FROM ADMIN CACHE', LOGO_KIRI_BASE64: '' },
+        Google_Drive_Links: [],
+        Active_Drive_Id: '',
+        Nama_Penilai: '',
+        NIP_Penilai: '',
+        Jabatan_Penilai: '',
+      },
+    ],
+    getPasswordHash: () => 'salt:hash',
+    nowIso: '2026-12-14T00:00:00.000Z',
+  });
+
+  const adminRow = rows.find((r) => r.id_user === 'USR-ADMIN-01');
+  const pegRow = rows.find((r) => r.id_user === 'USR-002');
+  assert.equal(adminRow?.nama_lengkap, 'Admin Baru');
+  assert.equal(adminRow?.user_settings.NAMA_INSTANSI, 'PUSAT BARU');
+
+  // Admin's stale clientUsers must NOT overwrite Pegawai's server-authoritative Kop Surat, profile, or Allowed_Menus
+  assert.equal(pegRow?.nama_lengkap, 'Pegawai Instansi Mandiri');
+  assert.equal(pegRow?.unit_kerja, 'SMA Negeri 2 Cimahi');
+  assert.deepEqual(pegRow?.allowed_menus, ['dashboard', 'laporan']);
+  assert.equal(pegRow?.user_settings.NAMA_INSTANSI, 'SMA NEGERI 2 CIMAHI');
+  assert.equal(pegRow?.user_settings.LOGO_KIRI_BASE64, 'data:image/png;base64,LOGO_SMAN2');
+  assert.equal(pegRow?.user_settings.PAPER_SIZE, 'F4');
+  assert.equal(pegRow?.google_drive_links.length, 1);
+});
+
+test('mergeServerUserPreservingPending keeps offline Kop Surat & Logo edits while applying server Allowed_Menus', () => {
+  const serverSnapshot = {
+    ID_User: 'USR-002',
+    Username: 'yudo',
+    Nama_Lengkap: 'Yudo Lama',
+    NIP: '111',
+    Jabatan: 'Wali Asrama',
+    Unit_Kerja: 'Unit Lama',
+    Role: 'Pegawai' as const,
+    Is_Active: true,
+    Allowed_Menus: ['laporan'] as ('laporan')[],
+    User_Settings: {
+      NAMA_INSTANSI: 'INSTANSI LAMA DI SERVER',
+      LOGO_KIRI_BASE64: '',
+      PAPER_SIZE: 'A4' as const,
+    },
+    Nama_Penilai: '',
+    NIP_Penilai: '',
+    Jabatan_Penilai: '',
+  };
+
+  const pendingOffline = {
+    ID_User: 'USR-002',
+    Nama_Lengkap: 'Yudo Offline Edited',
+    NIP: '19861215',
+    Jabatan: 'Wali Asrama Senior',
+    Unit_Kerja: 'SMA Negeri 3 Offline',
+    User_Settings: {
+      NAMA_INSTANSI: 'SMA NEGERI 3 OFFLINE',
+      LOGO_KIRI_BASE64: 'data:image/png;base64,OFFLINE_LOGO',
+      PAPER_SIZE: 'F4' as const,
+    },
+    queuedAt: '2026-12-14T10:00:00.000Z',
+  };
+
+  const merged = mergeServerUserPreservingPending(serverSnapshot, pendingOffline, null);
+  assert.equal(merged.Nama_Lengkap, 'Yudo Offline Edited');
+  assert.equal(merged.Unit_Kerja, 'SMA Negeri 3 Offline');
+  assert.equal(merged.User_Settings?.NAMA_INSTANSI, 'SMA NEGERI 3 OFFLINE');
+  assert.equal(merged.User_Settings?.LOGO_KIRI_BASE64, 'data:image/png;base64,OFFLINE_LOGO');
+  assert.equal(merged.User_Settings?.PAPER_SIZE, 'F4');
+  // Authoritative menu limits from Admin are still enforced!
+  assert.deepEqual(merged.Allowed_Menus, ['laporan']);
+});
+
+test('offline storage sync queue persists edits across failed network and flushes when online', async () => {
+  const store = new Map<string, string>();
+  const mockLocalStorage = {
+    getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
+    setItem: (k: string, v: string) => {
+      store.set(k, String(v));
+    },
+    removeItem: (k: string) => {
+      store.delete(k);
+    },
+    clear: () => store.clear(),
+  };
+
+  const origStorage = (globalThis as { localStorage?: unknown }).localStorage;
+  const origFetch = globalThis.fetch;
+  (globalThis as { localStorage?: unknown }).localStorage = mockLocalStorage;
+
+  try {
+    const storageMod = await import('../services/ekinerjaStorage');
+    storageMod.setAuthToken('test-token');
+
+    let isOffline = true;
+    const calls: string[] = [];
+    globalThis.fetch = (async (url: string | URL | Request) => {
+      const target = String(url);
+      calls.push(target);
+      if (isOffline) {
+        throw new Error('Failed to fetch (offline)');
+      }
+      if (target.includes('/api/profile/me')) {
+        return new Response(JSON.stringify({ success: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (target.includes('/api/db/state')) {
+        return new Response(
+          JSON.stringify({ configured: true, saved: true, syncedAt: '2026-12-14T12:00:00Z' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 200 });
+    }) as typeof fetch;
+
+    const offlineUser = {
+      ID_User: 'USR-002',
+      Username: 'yudo',
+      Nama_Lengkap: 'Yudo Offline',
+      NIP: '123456',
+      Jabatan: 'Wali Asrama',
+      Unit_Kerja: 'Unit Offline Mandiri',
+      Role: 'Pegawai' as const,
+      User_Settings: {
+        NAMA_INSTANSI: 'INSTANSI OFFLINE MANDIRI',
+        LOGO_KIRI_BASE64: 'data:image/png;base64,OFF_KIRI',
+        PAPER_SIZE: 'F4' as const,
+      },
+      Nama_Penilai: '',
+      NIP_Penilai: '',
+      Jabatan_Penilai: '',
+    };
+
+    storageMod.updateUserProfile(offlineUser);
+    storageMod.queueAndSyncProfile(offlineUser);
+    await new Promise((r) => setTimeout(r, 30));
+
+    // Offline attempt failed, so pending markers MUST still be queued in localStorage!
+    assert.equal(storageMod.hasPendingProfileSync('USR-002'), true);
+    assert.equal(storageMod.hasPendingDatabaseSync('USR-002'), true);
+
+    // Simulate reload where server returns stale settings while still offline/before flush
+    const staleServerUpdate = {
+      ...offlineUser,
+      Unit_Kerja: 'STALE SERVER UNIT',
+      Allowed_Menus: ['laporan'] as ('laporan')[],
+      User_Settings: { NAMA_INSTANSI: 'STALE SERVER KOP', LOGO_KIRI_BASE64: '' },
+    };
+    const afterReconcile = storageMod.updateUserProfile(staleServerUpdate, true, true);
+    const recUser = afterReconcile.users.find((u) => u.ID_User === 'USR-002');
+    assert.equal(recUser?.User_Settings?.NAMA_INSTANSI, 'INSTANSI OFFLINE MANDIRI');
+    assert.equal(recUser?.User_Settings?.LOGO_KIRI_BASE64, 'data:image/png;base64,OFF_KIRI');
+    assert.deepEqual(recUser?.Allowed_Menus, ['laporan']);
+
+    // Network comes back online -> flush clears pending queues and uploads changes
+    isOffline = false;
+    const pOk = await storageMod.flushPendingProfileSync('USR-002');
+    const dbOk = await storageMod.flushPendingDatabaseSync('USR-002');
+    assert.equal(pOk, true);
+    assert.equal(dbOk, true);
+    assert.equal(storageMod.hasPendingProfileSync('USR-002'), false);
+    assert.equal(storageMod.hasPendingDatabaseSync('USR-002'), false);
+    assert.ok(calls.some((c) => c.includes('/api/profile/me')));
+    assert.ok(calls.some((c) => c.includes('/api/db/state')));
+  } finally {
+    globalThis.fetch = origFetch;
+    if (origStorage === undefined) {
+      delete (globalThis as { localStorage?: unknown }).localStorage;
+    } else {
+      (globalThis as { localStorage?: unknown }).localStorage = origStorage;
+    }
+  }
+});
+
+
 
 
 

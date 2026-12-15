@@ -332,6 +332,43 @@ export function createApiApp(): express.Express {
     res.json({ success: true, user: req.authUser });
   });
 
+  app.patch('/api/profile/me', requireAuthSession, async (req: AuthedRequest, res) => {
+    try {
+      const idUser = req.authUser!.ID_User;
+      const body = req.body as {
+        namaLengkap?: string;
+        nip?: string;
+        jabatan?: string;
+        unitKerja?: string;
+        email?: string;
+        userSettings?: Record<string, unknown> | null;
+        googleDriveLinks?: unknown[];
+        activeDriveId?: string;
+      };
+      const { profile } = updateManagedUser(idUser, {
+        namaLengkap: typeof body?.namaLengkap === 'string' ? body.namaLengkap : undefined,
+        nip: typeof body?.nip === 'string' ? body.nip : undefined,
+        jabatan: typeof body?.jabatan === 'string' ? body.jabatan : undefined,
+        unitKerja: typeof body?.unitKerja === 'string' ? body.unitKerja : undefined,
+        email: typeof body?.email === 'string' ? body.email : undefined,
+        userSettings:
+          body?.userSettings !== undefined
+            ? (body.userSettings as Parameters<typeof updateManagedUser>[1]['userSettings'])
+            : undefined,
+        googleDriveLinks: Array.isArray(body?.googleDriveLinks)
+          ? (body.googleDriveLinks as Parameters<typeof updateManagedUser>[1]['googleDriveLinks'])
+          : undefined,
+        activeDriveId:
+          typeof body?.activeDriveId === 'string' ? body.activeDriveId : undefined,
+      });
+      await upsertSingleUserToSupabase(profile);
+      res.json({ success: true, user: profile });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Gagal menyimpan pengaturan akun.';
+      res.status(400).json({ success: false, message: msg });
+    }
+  });
+
   // Admin Account & Subscription Management Endpoints
   app.get('/api/admin/users', requireAdminSession, async (_req: AuthedRequest, res) => {
     await tryHydrateFromSupabase('admin-users-list');
@@ -494,7 +531,7 @@ export function createApiApp(): express.Express {
         messages: Array.isArray(body.db.messages) ? body.db.messages : [],
       };
 
-      hydrateAuthUsersFromList(restoredDb.users);
+      hydrateAuthUsersFromList(restoredDb.users, undefined, { forceReplace: true });
       hydrateBillingFromSupabase({
         orders: restoredDb.orders,
         messages: restoredDb.messages,
@@ -588,7 +625,7 @@ export function createApiApp(): express.Express {
         },
       };
       if (req.authUser?.Role === 'Admin') {
-        await syncFullDatabaseToSupabase(dbWithSyncTime);
+        await syncFullDatabaseToSupabase(dbWithSyncTime, req.authUser.ID_User);
       } else {
         await syncScopedUserDataToSupabase(req.authUser!.ID_User, dbWithSyncTime);
       }
@@ -668,7 +705,7 @@ export function createApiApp(): express.Express {
         },
       };
       if (req.authUser?.Role === 'Admin') {
-        await syncFullDatabaseToSupabase(dbWithSyncTime);
+        await syncFullDatabaseToSupabase(dbWithSyncTime, req.authUser.ID_User);
       } else {
         await syncScopedUserDataToSupabase(req.authUser!.ID_User, dbWithSyncTime);
       }

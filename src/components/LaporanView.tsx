@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import {
   Archive,
+  Building2,
   CalendarDays,
   Check,
   ChevronLeft,
@@ -12,16 +13,21 @@ import {
   FileDown,
   FileSpreadsheet,
   FileText,
+  MapPin,
   Pencil,
   Printer,
+  Save,
   Send,
   SlidersHorizontal,
+  Trash2,
+  Upload,
 } from 'lucide-react';
 import {
   AnalyzedAttachment,
   AppTab,
   ExcelAnalysisData,
   FinalizedReportRecord,
+  GeotagPosition,
   GoogleDriveTarget,
   InstansiSettings,
   MasterRHK,
@@ -146,11 +152,92 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
   const [filterSingleDay, setFilterSingleDay] = useState<boolean>(true);
   const [isEditMode, setIsEditMode] = useState<boolean>(false);
   const [showPaperPanel, setShowPaperPanel] = useState(false);
+  const [showKopEditorPanel, setShowKopEditorPanel] = useState(false);
+  const [kopNamaInstansi, setKopNamaInstansi] = useState(settings.NAMA_INSTANSI);
+  const [kopAlamat, setKopAlamat] = useState(settings.ALAMAT_KOP);
+  const [kopJudulLaporan, setKopJudulLaporan] = useState(settings.JUDUL_LAPORAN);
+  const [kopTempatTtd, setKopTempatTtd] = useState(settings.TEMPAT_TTD);
+  const [kopLogoKiri, setKopLogoKiri] = useState(settings.LOGO_KIRI_BASE64 || '');
+  const [kopLogoKanan, setKopLogoKanan] = useState(settings.LOGO_KANAN_BASE64 || '');
+  const [kopGeotagLogo, setKopGeotagLogo] = useState(settings.GEOTAG_LOGO_BASE64 || '');
+  const [kopGeotagLabel, setKopGeotagLabel] = useState(
+    settings.GEOTAG_LABEL || currentUser.Unit_Kerja || '',
+  );
+  const [kopGeotagPos, setKopGeotagPos] = useState<GeotagPosition>(
+    settings.GEOTAG_POSITION || 'bottom-left',
+  );
+  const [kopPaperSize, setKopPaperSize] = useState<PaperSize>(settings.PAPER_SIZE || 'A4');
+  const [kopPaperOrientation, setKopPaperOrientation] = useState<PaperOrientation>(
+    settings.PAPER_ORIENTATION || 'portrait',
+  );
+  const [kopPaperMarginMm, setKopPaperMarginMm] = useState<number>(settings.PAPER_MARGIN_MM ?? 15);
+  const [kopUnitKerja, setKopUnitKerja] = useState(currentUser.Unit_Kerja || '');
+  const [kopNamaPegawai, setKopNamaPegawai] = useState(currentUser.Nama_Lengkap || '');
+  const [kopNipPegawai, setKopNipPegawai] = useState(currentUser.NIP || '');
+  const [kopJabatanPegawai, setKopJabatanPegawai] = useState(currentUser.Jabatan || '');
+  const [kopGeotagShowLogo, setKopGeotagShowLogo] = useState<boolean>(
+    settings.GEOTAG_SHOW_LOGO ?? true,
+  );
+  const [kopGeotagShowCoords, setKopGeotagShowCoords] = useState<boolean>(
+    settings.GEOTAG_SHOW_COORDS ?? true,
+  );
+  const [kopGeotagShowTimestamp, setKopGeotagShowTimestamp] = useState<boolean>(
+    settings.GEOTAG_SHOW_TIMESTAMP ?? true,
+  );
+
   const [uploadingDriveId, setUploadingDriveId] = useState<string | null>(null);
   const [googleAuthState, setGoogleAuthState] = useState<GoogleDriveAuthState>(() =>
     getGoogleDriveAuthState(),
   );
   const reportContainerRef = useRef<HTMLDivElement>(null);
+
+  const kopSettingsSig = JSON.stringify([
+    currentUser.ID_User,
+    currentUser.Nama_Lengkap,
+    currentUser.NIP,
+    currentUser.Jabatan,
+    currentUser.Unit_Kerja,
+    settings.NAMA_INSTANSI,
+    settings.ALAMAT_KOP,
+    settings.JUDUL_LAPORAN,
+    settings.TEMPAT_TTD,
+    settings.LOGO_KIRI_BASE64 || '',
+    settings.LOGO_KANAN_BASE64 || '',
+    settings.GEOTAG_LOGO_BASE64 || '',
+    settings.GEOTAG_LABEL || '',
+    settings.GEOTAG_POSITION || 'bottom-left',
+    settings.GEOTAG_SHOW_LOGO ?? true,
+    settings.GEOTAG_SHOW_COORDS ?? true,
+    settings.GEOTAG_SHOW_TIMESTAMP ?? true,
+    settings.PAPER_SIZE || 'A4',
+    settings.PAPER_ORIENTATION || 'portrait',
+    settings.PAPER_MARGIN_MM ?? 15,
+  ]);
+  const lastKopSettingsSigRef = useRef<string>(kopSettingsSig);
+
+  useEffect(() => {
+    if (lastKopSettingsSigRef.current === kopSettingsSig) return;
+    lastKopSettingsSigRef.current = kopSettingsSig;
+    setKopNamaInstansi(settings.NAMA_INSTANSI);
+    setKopAlamat(settings.ALAMAT_KOP);
+    setKopJudulLaporan(settings.JUDUL_LAPORAN);
+    setKopTempatTtd(settings.TEMPAT_TTD);
+    setKopLogoKiri(settings.LOGO_KIRI_BASE64 || '');
+    setKopLogoKanan(settings.LOGO_KANAN_BASE64 || '');
+    setKopGeotagLogo(settings.GEOTAG_LOGO_BASE64 || '');
+    setKopGeotagLabel(settings.GEOTAG_LABEL || currentUser.Unit_Kerja || '');
+    setKopGeotagPos(settings.GEOTAG_POSITION || 'bottom-left');
+    setKopGeotagShowLogo(settings.GEOTAG_SHOW_LOGO ?? true);
+    setKopGeotagShowCoords(settings.GEOTAG_SHOW_COORDS ?? true);
+    setKopGeotagShowTimestamp(settings.GEOTAG_SHOW_TIMESTAMP ?? true);
+    setKopPaperSize(settings.PAPER_SIZE || 'A4');
+    setKopPaperOrientation(settings.PAPER_ORIENTATION || 'portrait');
+    setKopPaperMarginMm(settings.PAPER_MARGIN_MM ?? 15);
+    setKopUnitKerja(currentUser.Unit_Kerja || '');
+    setKopNamaPegawai(currentUser.Nama_Lengkap || '');
+    setKopNipPegawai(currentUser.NIP || '');
+    setKopJabatanPegawai(currentUser.Jabatan || '');
+  }, [kopSettingsSig, settings, currentUser]);
 
   useEffect(() => {
     return initGoogleDriveAuthListener(setGoogleAuthState);
@@ -273,6 +360,104 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
       ...settings,
       ...patch,
     });
+  };
+
+  const applyKopLogoValue = (side: 'kiri' | 'kanan' | 'geotag', dataUrl: string) => {
+    if (side === 'kiri') setKopLogoKiri(dataUrl);
+    else if (side === 'kanan') setKopLogoKanan(dataUrl);
+    else setKopGeotagLogo(dataUrl);
+    onNotify(`Logo ${side} siap disimpan. Klik Simpan Kop, Logo & Kertas.`);
+  };
+
+  const handleKopLogoUpload = (
+    e: React.ChangeEvent<HTMLInputElement>,
+    side: 'kiri' | 'kanan' | 'geotag',
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onerror = () => {
+      onNotify(`Gagal membaca berkas gambar logo ${side}.`, true);
+    };
+    reader.onload = (ev) => {
+      const rawDataUrl = typeof ev.target?.result === 'string' ? ev.target.result : '';
+      if (!rawDataUrl) return;
+      if (file.type === 'image/svg+xml' && rawDataUrl.length < 300_000) {
+        applyKopLogoValue(side, rawDataUrl);
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const canvas = document.createElement('canvas');
+          const MAX_DIM = 320;
+          const maxSide = Math.max(img.width || 1, img.height || 1);
+          const scale = Math.min(1, MAX_DIM / maxSide);
+          canvas.width = Math.max(1, Math.round((img.width || MAX_DIM) * scale));
+          canvas.height = Math.max(1, Math.round((img.height || MAX_DIM) * scale));
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            applyKopLogoValue(side, canvas.toDataURL('image/png'));
+          } else {
+            applyKopLogoValue(side, rawDataUrl);
+          }
+        } catch {
+          applyKopLogoValue(side, rawDataUrl);
+        }
+      };
+      img.onerror = () => {
+        if (rawDataUrl.startsWith('data:image/')) {
+          applyKopLogoValue(side, rawDataUrl);
+        } else {
+          onNotify(`Format gambar logo ${side} tidak didukung.`, true);
+        }
+      };
+      img.src = rawDataUrl;
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleSaveKopEditor = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedUnit = kopUnitKerja.trim();
+    const trimmedNama = kopNamaPegawai.trim() || currentUser.Nama_Lengkap;
+    const trimmedNip = kopNipPegawai.trim() || currentUser.NIP;
+    const trimmedJabatan = kopJabatanPegawai.trim() || currentUser.Jabatan;
+    if (
+      (trimmedUnit && trimmedUnit !== currentUser.Unit_Kerja) ||
+      trimmedNama !== currentUser.Nama_Lengkap ||
+      trimmedNip !== currentUser.NIP ||
+      trimmedJabatan !== currentUser.Jabatan
+    ) {
+      onSaveProfile({
+        ...currentUser,
+        Nama_Lengkap: trimmedNama,
+        NIP: trimmedNip,
+        Jabatan: trimmedJabatan,
+        Unit_Kerja: trimmedUnit || currentUser.Unit_Kerja,
+      });
+    }
+    onSaveSettings({
+      ...settings,
+      NAMA_INSTANSI: kopNamaInstansi,
+      ALAMAT_KOP: kopAlamat,
+      JUDUL_LAPORAN: kopJudulLaporan,
+      TEMPAT_TTD: kopTempatTtd,
+      LOGO_KIRI_BASE64: kopLogoKiri,
+      LOGO_KANAN_BASE64: kopLogoKanan,
+      GEOTAG_LOGO_BASE64: kopGeotagLogo,
+      GEOTAG_LABEL: kopGeotagLabel.trim() || trimmedUnit || currentUser.Unit_Kerja,
+      GEOTAG_POSITION: kopGeotagPos,
+      GEOTAG_SHOW_LOGO: kopGeotagShowLogo,
+      GEOTAG_SHOW_COORDS: kopGeotagShowCoords,
+      GEOTAG_SHOW_TIMESTAMP: kopGeotagShowTimestamp,
+      PAPER_SIZE: kopPaperSize,
+      PAPER_ORIENTATION: kopPaperOrientation,
+      PAPER_MARGIN_MM: kopPaperMarginMm,
+    });
+    onNotify('Kop surat, logo mandiri, geotag, dan kertas akun Anda berhasil disimpan.');
   };
 
   const handleDownloadPdf = (
@@ -1109,6 +1294,21 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="btn-toggle-kop-editor"
+              aria-expanded={showKopEditorPanel}
+              onClick={() => setShowKopEditorPanel((prev) => !prev)}
+              className={`border text-xs font-bold px-3 py-2 rounded-xl flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition ${
+                showKopEditorPanel
+                  ? 'bg-emerald-50 border-emerald-700 text-emerald-900'
+                  : 'bg-white border-slate-300 hover:bg-slate-50 text-slate-800'
+              }`}
+            >
+              <Building2 className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Editor Kop, Logo &amp; Kertas</span>
+            </button>
+
             {canPengaturan && (
               <button
                 type="button"
@@ -1116,7 +1316,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
                 className="bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs font-bold px-3 py-2 rounded-xl flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition"
               >
                 <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Edit Logo</span>
+                <span>Profil Lengkap</span>
               </button>
             )}
 
@@ -1230,6 +1430,386 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
               </select>
             </div>
           </div>
+        )}
+
+        {/* Editor Kop Surat, Logo Mandiri & Pengaturan Kertas Per Akun */}
+        {showKopEditorPanel && (
+          <form
+            data-testid="laporan-kop-editor-panel"
+            onSubmit={handleSaveKopEditor}
+            className="bg-white border border-emerald-200 rounded-2xl p-5 space-y-4"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2">
+                <Building2 className="w-4 h-4 text-emerald-700" aria-hidden="true" />
+                <div>
+                  <h3 className="text-sm font-extrabold text-slate-900">
+                    Editor Kop Surat, Logo Mandiri &amp; Kertas ({currentUser.Nama_Lengkap})
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Pengaturan ini tersimpan khusus untuk akun Anda sesuai instansi masing-masing tanpa memengaruhi akun lain.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowKopEditorPanel(false)}
+                className="text-xs font-bold text-slate-500 hover:text-slate-900 self-start sm:self-center cursor-pointer"
+              >
+                Tutup
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div className="space-y-3">
+                <div>
+                  <label htmlFor="lapKopInstansi" className="block text-xs font-bold text-slate-700 mb-1">
+                    Judul Utama Kop Surat (Kementerian / Pemda / Instansi)
+                  </label>
+                  <textarea
+                    id="lapKopInstansi"
+                    rows={2}
+                    value={kopNamaInstansi}
+                    onChange={(e) => setKopNamaInstansi(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs text-slate-900 focus:outline-none focus:border-blue-900"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="lapKopAlamat" className="block text-xs font-bold text-slate-700 mb-1">
+                    Alamat, NPSN, Email &amp; Telepon Kop Surat
+                  </label>
+                  <textarea
+                    id="lapKopAlamat"
+                    rows={2}
+                    value={kopAlamat}
+                    onChange={(e) => setKopAlamat(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs text-slate-900 focus:outline-none focus:border-blue-900"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor="lapKopJudul" className="block text-xs font-bold text-slate-700 mb-1">
+                      Judul Header Laporan
+                    </label>
+                    <input
+                      id="lapKopJudul"
+                      type="text"
+                      value={kopJudulLaporan}
+                      onChange={(e) => setKopJudulLaporan(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs text-slate-900 focus:outline-none focus:border-blue-900"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="lapKopTempatTtd" className="block text-xs font-bold text-slate-700 mb-1">
+                      Kota / Tempat Tanda Tangan
+                    </label>
+                    <input
+                      id="lapKopTempatTtd"
+                      type="text"
+                      value={kopTempatTtd}
+                      onChange={(e) => setKopTempatTtd(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs text-slate-900 focus:outline-none focus:border-blue-900"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor="lapKopUnitKerja" className="block text-xs font-bold text-slate-700 mb-1">
+                      Unit Kerja / Instansi Akun
+                    </label>
+                    <input
+                      id="lapKopUnitKerja"
+                      type="text"
+                      value={kopUnitKerja}
+                      onChange={(e) => setKopUnitKerja(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs text-slate-900 focus:outline-none focus:border-blue-900"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="lapKopGeotagLabel" className="block text-xs font-bold text-slate-700 mb-1">
+                      Label Stempel Geotag Kamera
+                    </label>
+                    <input
+                      id="lapKopGeotagLabel"
+                      type="text"
+                      value={kopGeotagLabel}
+                      onChange={(e) => setKopGeotagLabel(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs text-slate-900 focus:outline-none focus:border-blue-900"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label htmlFor="lapKopNamaPegawai" className="block text-[11px] font-bold text-slate-700 mb-1">
+                      Nama Pegawai
+                    </label>
+                    <input
+                      id="lapKopNamaPegawai"
+                      type="text"
+                      value={kopNamaPegawai}
+                      onChange={(e) => setKopNamaPegawai(e.target.value)}
+                      className="w-full px-2.5 py-2 rounded-xl border border-slate-300 text-xs text-slate-900 focus:outline-none focus:border-blue-900"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="lapKopNipPegawai" className="block text-[11px] font-bold text-slate-700 mb-1">
+                      NIP / NUPTK
+                    </label>
+                    <input
+                      id="lapKopNipPegawai"
+                      type="text"
+                      value={kopNipPegawai}
+                      onChange={(e) => setKopNipPegawai(e.target.value)}
+                      className="w-full px-2.5 py-2 rounded-xl border border-slate-300 text-xs font-mono text-slate-900 focus:outline-none focus:border-blue-900"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="lapKopJabatanPegawai" className="block text-[11px] font-bold text-slate-700 mb-1">
+                      Jabatan TTD
+                    </label>
+                    <input
+                      id="lapKopJabatanPegawai"
+                      type="text"
+                      value={kopJabatanPegawai}
+                      onChange={(e) => setKopJabatanPegawai(e.target.value)}
+                      className="w-full px-2.5 py-2 rounded-xl border border-slate-300 text-xs text-slate-900 focus:outline-none focus:border-blue-900"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1">
+                  <div>
+                    <label htmlFor="lapKopPaperSize" className="block text-[11px] font-bold text-slate-700 mb-1">
+                      Kertas
+                    </label>
+                    <select
+                      id="lapKopPaperSize"
+                      value={kopPaperSize}
+                      onChange={(e) => setKopPaperSize(e.target.value as PaperSize)}
+                      className="w-full px-2.5 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-900"
+                    >
+                      <option value="A4">A4</option>
+                      <option value="F4">F4 / Folio</option>
+                      <option value="Letter">Letter</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="lapKopPaperOrient" className="block text-[11px] font-bold text-slate-700 mb-1">
+                      Orientasi
+                    </label>
+                    <select
+                      id="lapKopPaperOrient"
+                      value={kopPaperOrientation}
+                      onChange={(e) => setKopPaperOrientation(e.target.value as PaperOrientation)}
+                      className="w-full px-2.5 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-900"
+                    >
+                      <option value="portrait">Portrait</option>
+                      <option value="landscape">Landscape</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="lapKopPaperMargin" className="block text-[11px] font-bold text-slate-700 mb-1">
+                      Margin
+                    </label>
+                    <select
+                      id="lapKopPaperMargin"
+                      value={kopPaperMarginMm}
+                      onChange={(e) => setKopPaperMarginMm(Number(e.target.value))}
+                      className="w-full px-2.5 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold font-mono text-slate-900"
+                    >
+                      <option value={10}>10 mm</option>
+                      <option value={15}>15 mm</option>
+                      <option value={20}>20 mm</option>
+                      <option value={25}>25 mm</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="lapKopGeotagPos" className="block text-[11px] font-bold text-slate-700 mb-1">
+                      Posisi Geotag
+                    </label>
+                    <select
+                      id="lapKopGeotagPos"
+                      value={kopGeotagPos}
+                      onChange={(e) => setKopGeotagPos(e.target.value as GeotagPosition)}
+                      className="w-full px-2.5 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-900"
+                    >
+                      <option value="bottom-left">Kiri Bawah</option>
+                      <option value="bottom-right">Kanan Bawah</option>
+                      <option value="top-left">Kiri Atas</option>
+                      <option value="top-right">Kanan Atas</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="p-3 rounded-xl border border-slate-200 bg-slate-50 space-y-2 text-center">
+                    <p className="text-xs font-extrabold text-slate-700">Logo Kiri Kop</p>
+                    <div className="h-16 flex items-center justify-center bg-white rounded-xl border border-slate-200 p-1.5">
+                      {kopLogoKiri ? (
+                        <img
+                          src={kopLogoKiri}
+                          alt="Pratinjau logo kiri kop laporan"
+                          referrerPolicy="no-referrer"
+                          className="max-h-14 object-contain"
+                        />
+                      ) : (
+                        <span className="text-[11px] text-slate-400">Belum ada logo</span>
+                      )}
+                    </div>
+                    <div className="flex justify-center gap-1.5">
+                      <label className="cursor-pointer bg-blue-900 hover:bg-blue-800 text-white text-[11px] font-bold px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1 transition">
+                        <Upload className="w-3 h-3" aria-hidden="true" />
+                        <span>Pilih Logo</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          aria-label="Pilih Logo Kiri Kop Laporan"
+                          data-testid="input-kop-logo-kiri"
+                          onChange={(e) => handleKopLogoUpload(e, 'kiri')}
+                          className="sr-only"
+                        />
+                      </label>
+                      {kopLogoKiri && (
+                        <button
+                          type="button"
+                          onClick={() => setKopLogoKiri('')}
+                          className="bg-rose-100 hover:bg-rose-200 text-rose-700 text-[11px] font-bold px-2 py-1.5 rounded-lg transition cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="p-3 rounded-xl border border-slate-200 bg-slate-50 space-y-2 text-center">
+                    <p className="text-xs font-extrabold text-slate-700">Logo Kanan Kop</p>
+                    <div className="h-16 flex items-center justify-center bg-white rounded-xl border border-slate-200 p-1.5">
+                      {kopLogoKanan ? (
+                        <img
+                          src={kopLogoKanan}
+                          alt="Pratinjau logo kanan kop laporan"
+                          referrerPolicy="no-referrer"
+                          className="max-h-14 object-contain"
+                        />
+                      ) : (
+                        <span className="text-[11px] text-slate-400">Belum ada logo</span>
+                      )}
+                    </div>
+                    <div className="flex justify-center gap-1.5">
+                      <label className="cursor-pointer bg-blue-900 hover:bg-blue-800 text-white text-[11px] font-bold px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1 transition">
+                        <Upload className="w-3 h-3" aria-hidden="true" />
+                        <span>Pilih Logo</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          aria-label="Pilih Logo Kanan Kop Laporan"
+                          data-testid="input-kop-logo-kanan"
+                          onChange={(e) => handleKopLogoUpload(e, 'kanan')}
+                          className="sr-only"
+                        />
+                      </label>
+                      {kopLogoKanan && (
+                        <button
+                          type="button"
+                          onClick={() => setKopLogoKanan('')}
+                          className="bg-rose-100 hover:bg-rose-200 text-rose-700 text-[11px] font-bold px-2 py-1.5 rounded-lg transition cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="p-3 rounded-xl border border-slate-200 bg-slate-50 space-y-2 text-center">
+                    <p className="text-xs font-extrabold text-slate-700 flex items-center justify-center gap-1">
+                      <MapPin className="w-3 h-3 text-emerald-700" aria-hidden="true" />
+                      <span>Logo Geotag</span>
+                    </p>
+                    <div className="h-16 flex items-center justify-center bg-white rounded-xl border border-slate-200 p-1.5">
+                      {kopGeotagLogo ? (
+                        <img
+                          src={kopGeotagLogo}
+                          alt="Pratinjau logo geotag laporan"
+                          referrerPolicy="no-referrer"
+                          className="max-h-14 object-contain"
+                        />
+                      ) : (
+                        <span className="text-[11px] text-slate-400">Default GPS</span>
+                      )}
+                    </div>
+                    <div className="flex justify-center gap-1.5">
+                      <label className="cursor-pointer bg-blue-900 hover:bg-blue-800 text-white text-[11px] font-bold px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1 transition">
+                        <Upload className="w-3 h-3" aria-hidden="true" />
+                        <span>Pilih Logo</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          aria-label="Pilih Logo Geotag Laporan"
+                          data-testid="input-kop-logo-geotag"
+                          onChange={(e) => handleKopLogoUpload(e, 'geotag')}
+                          className="sr-only"
+                        />
+                      </label>
+                      {kopGeotagLogo && (
+                        <button
+                          type="button"
+                          onClick={() => setKopGeotagLogo('')}
+                          className="bg-rose-100 hover:bg-rose-200 text-rose-700 text-[11px] font-bold px-2 py-1.5 rounded-lg transition cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-4 px-1 pt-0.5 text-[11px] font-bold text-slate-700">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={kopGeotagShowLogo}
+                      onChange={(e) => setKopGeotagShowLogo(e.target.checked)}
+                      className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-600"
+                    />
+                    <span>Logo Geotag</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={kopGeotagShowCoords}
+                      onChange={(e) => setKopGeotagShowCoords(e.target.checked)}
+                      className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-600"
+                    />
+                    <span>Koordinat GPS</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={kopGeotagShowTimestamp}
+                      onChange={(e) => setKopGeotagShowTimestamp(e.target.checked)}
+                      className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-600"
+                    />
+                    <span>Tanggal &amp; Jam</span>
+                  </label>
+                </div>
+
+                <button
+                  type="submit"
+                  data-testid="btn-save-laporan-kop"
+                  className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2.5 px-4 rounded-xl text-xs transition flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Save className="w-4 h-4" aria-hidden="true" />
+                  <span>Simpan Kop, Logo &amp; Kertas Akun Ini</span>
+                </button>
+              </div>
+            </div>
+          </form>
         )}
 
         {/* Konfigurasi Multi-Link Google Drive Tujuan Harian (Terisolasi Per User & Terbatas Akses Menu) */}
@@ -1624,9 +2204,37 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
             </div>
           </section>
         ) : !rhkToRender.length ? (
-          <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center text-sm text-slate-500">
-            Belum ada data RHK untuk ditampilkan pada laporan.
-          </div>
+          <section
+            data-testid="empty-rhk-kop-preview-card"
+            aria-label="Pratinjau Kop Surat dan Pengaturan Kertas Akun"
+            className="bg-white border border-slate-200 rounded-2xl text-slate-900 mx-auto print:border-none print:rounded-none print:p-0 print:mx-0"
+            style={{
+              minWidth: paperOrientation === 'landscape' ? '920px' : '680px',
+              maxWidth: paperOrientation === 'landscape' ? '1120px' : '860px',
+              padding: `${Math.max(20, Math.round(paperMarginMm * 2.2))}px`,
+            }}
+          >
+            <div className="flex items-center justify-between text-[11px] font-semibold text-slate-400 mb-3 pb-2 border-b border-slate-100 no-print">
+              <span>Pratinjau Kop Surat &amp; Identitas Akun</span>
+              <span className="font-mono tabular-nums">
+                {paperSize} ({paperDims.widthMm}x{paperDims.heightMm} mm · Margin {paperMarginMm} mm)
+              </span>
+            </div>
+
+            <div data-report-page="true">
+              {renderEditableKopSurat()}
+
+              <div className="text-center mb-5 space-y-1">
+                <h3 className="text-sm font-extrabold uppercase">{settings.JUDUL_LAPORAN}</h3>
+              </div>
+
+              {renderIdentitasPegawai()}
+
+              <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center text-xs text-slate-600">
+                Belum ada data RHK untuk ditampilkan pada laporan. Pratinjau kop surat, logo, dan ukuran kertas akun Anda siap digunakan.
+              </div>
+            </div>
+          </section>
         ) : (
           rhkToRender.map((rhkObj, loopIdx) => {
             const globalIdx = myRhk.findIndex((r) => r.ID_RHK === rhkObj.ID_RHK);

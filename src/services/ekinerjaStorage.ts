@@ -14,10 +14,14 @@ import {
   buildRealisasiPhotoFields,
   getRealisasiPhotos,
   mergeImportedRhkList,
+  mergeServerUserPreservingPending,
+  type PendingProfileSyncPayload,
 } from '../utils/ekinerjaLogic';
 
 const DB_STORAGE_KEY = 'ekinerja_digital_saas_db_v3';
 const LEGACY_DB_STORAGE_KEY = 'ekinerja_digital_personal_db_v2';
+const PENDING_PROFILE_SYNC_KEY = 'ekinerja_pending_profile_sync_v1';
+const PENDING_DB_SYNC_KEY = 'ekinerja_pending_db_sync_v1';
 
 // Kept strictly in memory (never localStorage/sessionStorage) per security guidelines
 let inMemoryAuthToken: string | null = null;
@@ -171,15 +175,90 @@ function emitSyncEvent(event: SupabaseSyncEvent): void {
 
 let pendingSyncSnapshot: EkinerjaDatabase | null = null;
 let syncWorkerActive = false;
+let dbSyncDebounceTimer: number | null = null;
+let profileSyncDebounceTimer: number | null = null;
+let profileSyncWorkerActive = false;
 
-async function drainSyncQueue(): Promise<void> {
-  if (syncWorkerActive) return;
+interface PendingDbMarker {
+  queuedAt: string;
+  userId?: string;
+}
+
+function readPendingProfileMap(): Record<string, PendingProfileSyncPayload> {
+  try {
+    const raw = localStorage.getItem(PENDING_PROFILE_SYNC_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return parsed as Record<string, PendingProfileSyncPayload>;
+  } catch {
+    return {};
+  }
+}
+
+function writePendingProfileMap(map: Record<string, PendingProfileSyncPayload>): void {
+  try {
+    if (!Object.keys(map).length) {
+      localStorage.removeItem(PENDING_PROFILE_SYNC_KEY);
+    } else {
+      localStorage.setItem(PENDING_PROFILE_SYNC_KEY, JSON.stringify(map));
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function readPendingDbMarker(): PendingDbMarker | null {
+  try {
+    const raw = localStorage.getItem(PENDING_DB_SYNC_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as PendingDbMarker;
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function markPendingDatabaseSync(pending: boolean, userId?: string): void {
+  try {
+    if (!pending) {
+      localStorage.removeItem(PENDING_DB_SYNC_KEY);
+    } else {
+      localStorage.setItem(
+        PENDING_DB_SYNC_KEY,
+        JSON.stringify({ queuedAt: new Date().toISOString(), userId } satisfies PendingDbMarker),
+      );
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function hasPendingDatabaseSync(userId?: string): boolean {
+  const marker = readPendingDbMarker();
+  if (!marker) return false;
+  if (userId && marker.userId && marker.userId !== userId) return false;
+  return true;
+}
+
+export function hasPendingProfileSync(userId?: string): boolean {
+  const map = readPendingProfileMap();
+  if (userId) return Boolean(map[userId]);
+  return Object.keys(map).length > 0;
+}
+
+async function drainSyncQueue(): Promise<boolean> {
+  if (syncWorkerActive) return false;
   syncWorkerActive = true;
+  let allSucceeded = true;
   try {
     while (pendingSyncSnapshot) {
       const snapshot = pendingSyncSnapshot;
       pendingSyncSnapshot = null;
-      if (!inMemoryAuthToken) continue;
+      if (!inMemoryAuthToken) {
+        allSucceeded = false;
+        continue;
+      }
       try {
         const res = await fetch('/api/db/state', {
           method: 'PUT',
@@ -198,6 +277,7 @@ async function drainSyncQueue(): Promise<void> {
           error?: string;
         };
         if (data.rlsBlocked) {
+          markPendingDatabaseSync(false);
           emitSyncEvent({
             status: 'rls_blocked',
             warning:
@@ -205,11 +285,16 @@ async function drainSyncQueue(): Promise<void> {
               'Penyimpanan ke Supabase terblokir RLS. Jalankan skrip SQL pembuka RLS di menu Database Supabase.',
           });
         } else if (!res.ok) {
+          allSucceeded = false;
+          markPendingDatabaseSync(true);
           emitSyncEvent({
             status: 'error',
             message: data.error || 'Gagal menyinkronkan data ke Supabase.',
           });
+        } else if (data.configured === false) {
+          markPendingDatabaseSync(false);
         } else if (data.configured && data.saved) {
+          markPendingDatabaseSync(false);
           const syncedAt = data.syncedAt || new Date().toISOString();
           try {
             const current = loadDatabase();
@@ -227,12 +312,152 @@ async function drainSyncQueue(): Promise<void> {
           emitSyncEvent({ status: 'synced', syncedAt });
         }
       } catch {
-        // Graceful local persistence fallback when server/Supabase is offline or unconfigured
+        // Network error / offline: retain persistent pending marker so reload or reconnect flushes safely
+        allSucceeded = false;
+        markPendingDatabaseSync(true);
       }
     }
   } finally {
     syncWorkerActive = false;
   }
+  return allSucceeded;
+}
+
+function scheduleDatabaseSync(): void {
+  if (typeof window === 'undefined') {
+    void drainSyncQueue();
+    return;
+  }
+  if (dbSyncDebounceTimer !== null) {
+    window.clearTimeout(dbSyncDebounceTimer);
+  }
+  dbSyncDebounceTimer = window.setTimeout(() => {
+    dbSyncDebounceTimer = null;
+    void drainSyncQueue();
+  }, 300);
+}
+
+export async function flushPendingDatabaseSync(userId?: string): Promise<boolean> {
+  if (!inMemoryAuthToken) return false;
+  if (dbSyncDebounceTimer !== null && typeof window !== 'undefined') {
+    window.clearTimeout(dbSyncDebounceTimer);
+    dbSyncDebounceTimer = null;
+  }
+  if (!pendingSyncSnapshot && hasPendingDatabaseSync(userId)) {
+    const marker = readPendingDbMarker();
+    if (!userId || !marker?.userId || marker.userId === userId) {
+      pendingSyncSnapshot = loadDatabase();
+    }
+  }
+  if (!pendingSyncSnapshot) return true;
+  return drainSyncQueue();
+}
+
+export async function flushPendingProfileSync(targetUserId?: string): Promise<boolean> {
+  if (!inMemoryAuthToken || profileSyncWorkerActive) return false;
+  if (profileSyncDebounceTimer !== null && typeof window !== 'undefined') {
+    window.clearTimeout(profileSyncDebounceTimer);
+    profileSyncDebounceTimer = null;
+  }
+  const map = readPendingProfileMap();
+  const keys = Object.keys(map).filter((id) => !targetUserId || id === targetUserId);
+  if (!keys.length) return true;
+
+  profileSyncWorkerActive = true;
+  let allOk = true;
+  try {
+    for (const idUser of keys) {
+      const pending = readPendingProfileMap()[idUser];
+      if (!pending) continue;
+      try {
+        const res = await fetch('/api/profile/me', {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            ...getAuthHeaders(),
+          },
+          body: JSON.stringify({
+            namaLengkap: pending.Nama_Lengkap,
+            nip: pending.NIP,
+            jabatan: pending.Jabatan,
+            unitKerja: pending.Unit_Kerja,
+            email: pending.Email || '',
+            userSettings: pending.User_Settings ?? null,
+            googleDriveLinks: pending.Google_Drive_Links ?? [],
+            activeDriveId: pending.Active_Drive_Id ?? '',
+          }),
+        });
+        if (res.ok) {
+          const currentMap = readPendingProfileMap();
+          if (currentMap[idUser]?.queuedAt === pending.queuedAt) {
+            delete currentMap[idUser];
+            writePendingProfileMap(currentMap);
+          }
+        } else {
+          allOk = false;
+        }
+      } catch {
+        allOk = false;
+      }
+    }
+  } finally {
+    profileSyncWorkerActive = false;
+  }
+  return allOk;
+}
+
+export function queueAndSyncProfile(user: UserProfile): void {
+  const map = readPendingProfileMap();
+  map[user.ID_User] = {
+    ID_User: user.ID_User,
+    Nama_Lengkap: user.Nama_Lengkap,
+    NIP: user.NIP,
+    Jabatan: user.Jabatan,
+    Unit_Kerja: user.Unit_Kerja,
+    Email: user.Email || '',
+    User_Settings: user.User_Settings,
+    Google_Drive_Links: user.Google_Drive_Links ?? [],
+    Active_Drive_Id: user.Active_Drive_Id ?? '',
+    queuedAt: new Date().toISOString(),
+  };
+  writePendingProfileMap(map);
+
+  if (!inMemoryAuthToken) return;
+  if (typeof window === 'undefined') {
+    void flushPendingProfileSync(user.ID_User);
+    return;
+  }
+  if (profileSyncDebounceTimer !== null) {
+    window.clearTimeout(profileSyncDebounceTimer);
+  }
+  profileSyncDebounceTimer = window.setTimeout(() => {
+    profileSyncDebounceTimer = null;
+    void flushPendingProfileSync(user.ID_User);
+  }, 250);
+}
+
+export function setupOfflineSyncListeners(
+  actorUserId: string,
+  onRecovered?: () => void | Promise<void>,
+): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const handleOnline = () => {
+    void (async () => {
+      await flushPendingProfileSync(actorUserId);
+      await flushPendingDatabaseSync(actorUserId);
+      await onRecovered?.();
+    })();
+  };
+  const handlePageHide = () => {
+    void flushPendingProfileSync(actorUserId);
+    void flushPendingDatabaseSync(actorUserId);
+  };
+  window.addEventListener('online', handleOnline);
+  window.addEventListener('pagehide', handlePageHide);
+  return () => {
+    window.removeEventListener('online', handleOnline);
+    window.removeEventListener('pagehide', handlePageHide);
+  };
 }
 
 export function saveDatabaseLocalOnly(db: EkinerjaDatabase): EkinerjaDatabase {
@@ -241,11 +466,12 @@ export function saveDatabaseLocalOnly(db: EkinerjaDatabase): EkinerjaDatabase {
   return normalized;
 }
 
-export function saveDatabase(db: EkinerjaDatabase): void {
+export function saveDatabase(db: EkinerjaDatabase, syncUserId?: string): void {
   const normalized = saveDatabaseLocalOnly(db);
   if (normalized.settings.SUPABASE_AUTO_SYNC !== false) {
     pendingSyncSnapshot = normalized;
-    void drainSyncQueue();
+    markPendingDatabaseSync(true, syncUserId);
+    scheduleDatabaseSync();
   }
 }
 
@@ -253,12 +479,15 @@ export function importDatabaseBackup(rawDb: Partial<EkinerjaDatabase>): Ekinerja
   const normalized = saveDatabaseLocalOnly(rawDb as EkinerjaDatabase);
   if (normalized.settings.SUPABASE_AUTO_SYNC !== false) {
     pendingSyncSnapshot = normalized;
-    void drainSyncQueue();
+    markPendingDatabaseSync(true);
+    scheduleDatabaseSync();
   }
   return normalized;
 }
 
-export async function loadRemoteDatabaseIfConfigured(): Promise<EkinerjaDatabase | null> {
+export async function loadRemoteDatabaseIfConfigured(
+  actorUserId?: string,
+): Promise<EkinerjaDatabase | null> {
   if (!inMemoryAuthToken) return null;
   try {
     const res = await fetch('/api/db/state', {
@@ -277,7 +506,26 @@ export async function loadRemoteDatabaseIfConfigured(): Promise<EkinerjaDatabase
       emitSyncEvent({ status: 'rls_blocked', warning: data.warning });
     }
     if (data.configured && data.db) {
-      return saveDatabaseLocalOnly(data.db);
+      const prevLocal = loadDatabase();
+      const prevById = new Map(prevLocal.users.map((u) => [u.ID_User, u]));
+      const pendingProfileMap = readPendingProfileMap();
+      const mergedUsers = (data.db.users || []).map((ru) =>
+        mergeServerUserPreservingPending(ru, pendingProfileMap[ru.ID_User], prevById.get(ru.ID_User)),
+      );
+
+      // If unsynced local DB changes still remain (e.g. offline failure), keep local records & settings while applying server-authoritative users
+      if (hasPendingDatabaseSync(actorUserId)) {
+        return saveDatabaseLocalOnly({
+          ...prevLocal,
+          users: mergedUsers.length ? mergedUsers : prevLocal.users,
+        });
+      }
+
+      const mergedRemote: EkinerjaDatabase = {
+        ...data.db,
+        users: mergedUsers,
+      };
+      return saveDatabaseLocalOnly(mergedRemote);
     }
     return null;
   } catch {
@@ -503,18 +751,36 @@ export function addFinalizedReport(record: FinalizedReportRecord): EkinerjaDatab
   return db;
 }
 
-export function updateUserProfile(payload: UserProfile, localOnly = false): EkinerjaDatabase {
+export function updateUserProfile(
+  payload: UserProfile,
+  localOnly = false,
+  authoritativeFromServer = false,
+): EkinerjaDatabase {
   const db = loadDatabase();
   const idx = db.users.findIndex((u) => u.ID_User === payload.ID_User);
+  const pendingMap = readPendingProfileMap();
+  const pending = pendingMap[payload.ID_User];
   if (idx >= 0) {
-    db.users[idx] = { ...db.users[idx], ...payload };
+    const prev = db.users[idx];
+    db.users[idx] = authoritativeFromServer
+      ? mergeServerUserPreservingPending(payload, pending, prev)
+      : {
+          ...prev,
+          ...payload,
+          Allowed_Menus:
+            payload.Allowed_Menus !== undefined ? payload.Allowed_Menus : prev.Allowed_Menus,
+          User_Settings: payload.User_Settings,
+        };
   } else {
-    db.users = [...db.users, payload];
+    db.users = [
+      ...db.users,
+      authoritativeFromServer ? mergeServerUserPreservingPending(payload, pending, null) : payload,
+    ];
   }
   if (localOnly) {
     return saveDatabaseLocalOnly(db);
   }
-  saveDatabase(db);
+  saveDatabase(db, payload.ID_User);
   return db;
 }
 

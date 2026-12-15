@@ -33,7 +33,7 @@ interface UnrealizedRhkAlertPanelProps {
   realisasiList: RealisasiKinerja[];
   referenceDateIso?: string;
   compact?: boolean;
-  onSelectRecommendation: (payload: SelectedRecommendationPayload) => void;
+  onSelectRecommendation?: (payload: SelectedRecommendationPayload) => void;
 }
 
 export const UnrealizedRhkAlertPanel: React.FC<UnrealizedRhkAlertPanelProps> = ({
@@ -68,6 +68,7 @@ export const UnrealizedRhkAlertPanel: React.FC<UnrealizedRhkAlertPanelProps> = (
   );
 
   const handleApply = (rec: AsramaActivityRecommendation, targetRhkId?: string) => {
+    if (!onSelectRecommendation) return;
     onSelectRecommendation({
       rhkId: targetRhkId || focusedItem?.rhk.ID_RHK || rhkList.find((r) => r.ID_User === userId)?.ID_RHK,
       judul: rec.judul,
@@ -229,14 +230,16 @@ export const UnrealizedRhkAlertPanel: React.FC<UnrealizedRhkAlertPanelProps> = (
                     {rec.deskripsi}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  data-testid={`use-rec-${rec.id}`}
-                  onClick={() => handleApply(rec, focusedItem.rhk.ID_RHK)}
-                  className="w-full py-1.5 px-3 rounded-lg bg-blue-900 hover:bg-blue-800 text-white text-[11px] font-bold transition cursor-pointer"
-                >
-                  Gunakan Contoh untuk RHK {focusedItem.rhkNumber}
-                </button>
+                {onSelectRecommendation && (
+                  <button
+                    type="button"
+                    data-testid={`use-rec-${rec.id}`}
+                    onClick={() => handleApply(rec, focusedItem.rhk.ID_RHK)}
+                    className="w-full py-1.5 px-3 rounded-lg bg-blue-900 hover:bg-blue-800 text-white text-[11px] font-bold transition cursor-pointer"
+                  >
+                    Gunakan Contoh untuk RHK {focusedItem.rhkNumber}
+                  </button>
+                )}
               </article>
             ))}
           </div>
@@ -318,13 +321,15 @@ export const UnrealizedRhkAlertPanel: React.FC<UnrealizedRhkAlertPanelProps> = (
                     {rec.deskripsi}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => handleApply(rec)}
-                  className="w-full py-1.5 px-3 rounded-lg border border-blue-900 text-blue-900 hover:bg-blue-900 hover:text-white text-[11px] font-bold transition cursor-pointer"
-                >
-                  Gunakan Kegiatan Ini
-                </button>
+                {onSelectRecommendation && (
+                  <button
+                    type="button"
+                    onClick={() => handleApply(rec)}
+                    className="w-full py-1.5 px-3 rounded-lg border border-blue-900 text-blue-900 hover:bg-blue-900 hover:text-white text-[11px] font-bold transition cursor-pointer"
+                  >
+                    Gunakan Kegiatan Ini
+                  </button>
+                )}
               </article>
             ))}
           </div>
