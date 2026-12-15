@@ -53,12 +53,14 @@ import {
   replyAdminMessage,
   setServerMonthlyPriceIdr,
 } from './db/billingServer.ts';
-import type { AppMenuKey, EkinerjaDatabase } from './types/ekinerja.ts';
+import type { AppMenuKey, EkinerjaDatabase, MasterRHK } from './types/ekinerja.ts';
 import {
   buildBaselineUserInstansiSettings,
   checkAccountSubscriptionStatus,
   formatGeminiFriendlyError,
   getEffectiveUserSettings,
+  parseAiMatchBulkResponse,
+  parseAiMatchSingleResponse,
 } from './utils/ekinerjaLogic.ts';
 import { INITIAL_EKINERJA_DB } from './utils/seedData.ts';
 
@@ -139,8 +141,27 @@ async function generateGeminiWithRetry(
 
 interface RhkCandidate {
   ID_RHK: string;
+  Nomor_RHK?: number;
+  Jenis_RHK?: string;
   Rencana_Hasil_Kerja: string;
   Rencana_Aksi?: string;
+  Target_Kuantitas?: number;
+  Satuan?: string;
+  Konteks_Data_Excel?: string;
+}
+
+function buildRhkPromptSection(rhkList: RhkCandidate[]): string {
+  if (!rhkList.length) return '- Belum ada daftar Master RHK';
+  return rhkList
+    .map((r, idx) => {
+      const no = r.Nomor_RHK ?? idx + 1;
+      const jenis = r.Jenis_RHK ? ` [${r.Jenis_RHK}]` : '';
+      const target =
+        r.Target_Kuantitas !== undefined ? ` | Target: ${r.Target_Kuantitas} ${r.Satuan || ''}` : '';
+      const excel = r.Konteks_Data_Excel ? ` | Konteks Data Excel: ${r.Konteks_Data_Excel}` : '';
+      return `- ID_RHK: "${r.ID_RHK}" | RHK ${no}${jenis}: "${r.Rencana_Hasil_Kerja}" | Rencana Aksi: "${r.Rencana_Aksi || '-'}"${target}${excel}`;
+    })
+    .join('\n');
 }
 
 export function createApiApp(): express.Express {
@@ -1031,6 +1052,303 @@ Tugas Anda:
       const rawText = (response.text ?? '').trim();
       const parsed = JSON.parse(rawText);
       res.json({ success: true, mode: 'gemini-vision', data: parsed });
+    } catch (error) {
+      const formatted = formatGeminiFriendlyError(error);
+      res.status(formatted.statusCode).json({
+        success: false,
+        code: formatted.statusCode,
+        retryable: formatted.isTransientOverload,
+        message: formatted.userMessage,
+      });
+    }
+  });
+
+  app.post('/api/ai/match-kinerja', async (req, res) => {
+    try {
+      const {
+        keyword,
+        dataPendukungText,
+        existingDeskripsi,
+        deskripsiStyle,
+        images,
+        attachment,
+        rhkList,
+      } = req.body as {
+        keyword?: string;
+        dataPendukungText?: string;
+        existingDeskripsi?: string;
+        deskripsiStyle?: 'singkat' | 'lengkap';
+        images?: string[];
+        attachment?: {
+          fileName?: string;
+          fileType?: 'image' | 'pdf' | 'word' | 'excel';
+          mimeType?: string;
+          base64Data?: string;
+          summaryText?: string;
+        } | null;
+        rhkList?: RhkCandidate[];
+      };
+
+      const validImages = (Array.isArray(images) ? images : [])
+        .filter((s): s is string => typeof s === 'string' && s.startsWith('data:image/') && s.includes(','))
+        .slice(0, 3);
+
+      let attachmentText = attachment?.summaryText ? String(attachment.summaryText).trim() : '';
+      let attachmentInline: { mimeType: string; data: string } | null = null;
+
+      if (attachment?.base64Data && attachment.base64Data.includes(',')) {
+        const [meta, cleanBase64] = attachment.base64Data.split(',');
+        const mimeMatch = meta.match(/:(.*?);/);
+        const resolvedMime = attachment.mimeType || (mimeMatch ? mimeMatch[1] : 'application/octet-stream');
+
+        if (attachment.fileType === 'word') {
+          const buffer = Buffer.from(cleanBase64, 'base64');
+          try {
+            const wordOut = await mammoth.extractRawText({ buffer });
+            attachmentText = (wordOut.value || '').trim().slice(0, 12000);
+          } catch {
+            attachmentText = attachmentText || 'Dokumen Word terlampir.';
+          }
+        } else if (attachment.fileType === 'pdf' || attachment.fileType === 'image') {
+          attachmentInline = {
+            mimeType:
+              attachment.fileType === 'pdf'
+                ? 'application/pdf'
+                : resolvedMime.startsWith('image/')
+                  ? resolvedMime
+                  : 'image/jpeg',
+            data: cleanBase64,
+          };
+        }
+      }
+
+      if (
+        !String(keyword || '').trim() &&
+        !String(dataPendukungText || '').trim() &&
+        !String(existingDeskripsi || '').trim() &&
+        !validImages.length &&
+        !attachmentText &&
+        !attachmentInline
+      ) {
+        res.status(400).json({
+          success: false,
+          message:
+            'Masukkan kata kunci, catatan data pendukung, dokumen, atau foto kegiatan terlebih dahulu agar AI dapat membaca dan mencocokkannya.',
+        });
+        return;
+      }
+
+      const ai = getGeminiClient();
+      const daftarRhkText = buildRhkPromptSection(rhkList || []);
+      const targetStyle = deskripsiStyle === 'singkat' ? 'singkat' : 'lengkap';
+
+      const styleInstruction =
+        targetStyle === 'singkat'
+          ? 'Susun "deskripsi" dalam 1 kalimat ringkas-padat yang formal, sistematis, berawalan kata kerja aktif ("Melaksanakan..."/"Menyusun..."/"Melakukan..."), menggabungkan inti kegiatan, data/fakta kunci yang terbaca, serta relevansinya terhadap RHK terpilih.'
+          : 'Susun "deskripsi" dalam narasi resmi ASN berbahasa Indonesia baku (EYD) tanpa markdown (* atau #), sistematis dan terstruktur yang mencakup secara mengalir: (1) pelaksanaan kegiatan utama beserta rincian data/fakta yang terbaca, (2) kesesuaian metode pelaksanaan dengan Rencana Aksi RHK terpilih, dan (3) hasil/luaran terukur yang terdokumentasi secara akuntabel.';
+
+      const prompt = `Anda adalah Analis Kinerja Pegawai ASN & Spesialis Tata Kelola SKP Digital.
+Tugas Anda adalah MEMBACA seluruh data masukan (kata kunci, catatan data pendukung, foto bukti/watermark waktu-lokasi jika ada, serta isi dokumen lampiran), lalu MENCOCOKKANNYA secara akurat ke Master RHK Pegawai dan menyusun deskripsi kinerja yang sistematis, terstruktur, dan matching.
+
+Data Masukan Pengguna:
+- Kata Kunci / Judul Awal: "${String(keyword || '').trim() || '(Belum diisi — baca dari foto/data pendukung)'}"
+- Catatan / Data Pendukung Input: "${String(dataPendukungText || '').trim() || '-'}"
+- Draf Deskripsi Saat Ini: "${String(existingDeskripsi || '').trim() || '-'}"
+- Lampiran Berkas Input: "${attachment?.fileName ? `${attachment.fileName} (${attachment.fileType || 'dokumen'})` : 'Tidak ada'}"
+- Ekstraksi Teks/Data Berkas: """${attachmentText.slice(0, 6000) || '-'}"""
+- Jumlah Foto Bukti Terlampir: ${validImages.length} foto
+
+Daftar Master RHK & Rencana Aksi Pegawai:
+${daftarRhkText}
+
+Instruksi Keluaran JSON:
+1. "id_rhk": Pilih SATU ID_RHK yang paling sesuai (matching) dengan substansi kegiatan & data di atas (kosongkan "" hanya jika daftar RHK kosong).
+2. "match_score": Bilangan bulat 0-100 yang menunjukkan tingkat kecocokan data/kegiatan dengan RHK terpilih.
+3. "alasan_pencocokan": 1-2 kalimat singkat yang menjelaskan alasan pencocokan antara data masukan/foto/dokumen dengan RHK & Rencana Aksi terpilih.
+4. "judul": Judul kegiatan yang baku, jelas, formal, dan ringkas.
+5. "deskripsi": ${styleInstruction}
+6. "tanggal": Jika ada tanggal kegiatan yang terbaca jelas pada foto watermark/dokumen, tuliskan dalam format YYYY-MM-DD (jika tidak ada, wajib isi string kosong "").
+7. "jam": Jika ada rentang waktu yang terbaca jelas (misal pukul 08.43 di foto), estimasikan dalam format "HH.MM s/d HH.MM" (jika tidak ada, wajib isi string kosong "").
+8. "shift": Jika jam terbaca, isi salah satu "Pagi" (07.00-15.30), "Siang" (15.00-23.00), "Malam" (23.00-07.00), atau "Di Luar Shift"; jika tidak terbaca, wajib isi string kosong "".
+9. "kuantitas": Estimasi bilangan bulat >= 1 berdasarkan jumlah luaran/kegiatan yang terbaca dari data (default 1).`;
+
+      const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [
+        { text: prompt },
+      ];
+
+      for (const dataUrl of validImages) {
+        const [meta, cleanBase64] = dataUrl.split(',');
+        const mimeMatch = meta.match(/:(.*?);/);
+        parts.push({
+          inlineData: {
+            mimeType: mimeMatch ? mimeMatch[1] : 'image/jpeg',
+            data: cleanBase64,
+          },
+        });
+      }
+
+      if (attachmentInline) {
+        parts.push({ inlineData: attachmentInline });
+      }
+
+      const response = await generateGeminiWithRetry(ai, {
+        contents: { parts },
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              id_rhk: { type: Type.STRING },
+              match_score: { type: Type.INTEGER },
+              alasan_pencocokan: { type: Type.STRING },
+              judul: { type: Type.STRING },
+              deskripsi: { type: Type.STRING },
+              tanggal: { type: Type.STRING },
+              jam: { type: Type.STRING },
+              shift: { type: Type.STRING },
+              kuantitas: { type: Type.INTEGER },
+            },
+            required: [
+              'id_rhk',
+              'match_score',
+              'alasan_pencocokan',
+              'judul',
+              'deskripsi',
+              'tanggal',
+              'jam',
+              'shift',
+              'kuantitas',
+            ],
+          },
+        },
+      });
+
+      const rawText = (response.text ?? '').trim();
+      const normalized = parseAiMatchSingleResponse(
+        rawText,
+        (rhkList || []) as MasterRHK[],
+        `${keyword || ''} ${dataPendukungText || ''}`,
+      );
+      res.json({ success: true, mode: 'gemini', data: normalized });
+    } catch (error) {
+      const formatted = formatGeminiFriendlyError(error);
+      res.status(formatted.statusCode).json({
+        success: false,
+        code: formatted.statusCode,
+        retryable: formatted.isTransientOverload,
+        message: formatted.userMessage,
+      });
+    }
+  });
+
+  app.post('/api/ai/match-bulk-kinerja', async (req, res) => {
+    try {
+      const { rows, dataPendukungText, rhkList } = req.body as {
+        rows?: Array<{
+          id: string;
+          judul?: string;
+          deskripsi?: string;
+          deskripsiStyle?: 'singkat' | 'lengkap';
+          rhkId?: string;
+          imagePreview?: string;
+        }>;
+        dataPendukungText?: string;
+        rhkList?: RhkCandidate[];
+      };
+
+      const validRows = (Array.isArray(rows) ? rows : []).filter(
+        (r) => String(r?.judul || '').trim() || String(r?.deskripsi || '').trim() || r?.imagePreview,
+      );
+      if (!validRows.length) {
+        res.status(400).json({
+          success: false,
+          message: 'Lengkapi minimal 1 baris kegiatan masal (judul, deskripsi, atau foto) untuk dianalisis AI.',
+        });
+        return;
+      }
+
+      const ai = getGeminiClient();
+      const daftarRhkText = buildRhkPromptSection(rhkList || []);
+      const rowsText = validRows
+        .map(
+          (r, i) =>
+            `${i + 1}. row_id="${r.id}" | gaya_deskripsi="${r.deskripsiStyle === 'singkat' ? 'singkat (1 kalimat formal padat)' : 'lengkap (sistematis & terstruktur)'}" | judul="${String(r.judul || '').trim()}" | draf_deskripsi="${String(r.deskripsi || '').trim() || '-'}" | foto_terlampir=${r.imagePreview ? 'Ya' : 'Tidak'}`,
+        )
+        .join('\n');
+
+      const prompt = `Anda adalah Analis Kinerja ASN & Spesialis SKP Digital.
+Bacalah seluruh daftar kegiatan masal berikut beserta konteks data pendukung tambahan, cocokkan masing-masing ke Master RHK paling relevan, dan susun deskripsi yang sistematis, terstruktur, formal EYD tanpa markdown.
+
+Konteks Data Tambahan (Jika Ada):
+"${String(dataPendukungText || '').trim() || '-'}"
+
+Daftar Master RHK & Rencana Aksi Pegawai:
+${daftarRhkText}
+
+Daftar Baris Kegiatan Masal:
+${rowsText}
+
+Tugas untuk setiap row_id:
+- Kembalikan "row_id" persis sama dengan input.
+- Pilih "id_rhk" yang paling matching dari Daftar Master RHK di atas.
+- Beri "match_score" (0-100) dan "alasan_pencocokan" singkat (1 kalimat).
+- Perbaiki "judul" menjadi judul kegiatan formal baku.
+- Susun "deskripsi" sesuai "gaya_deskripsi" baris tersebut: sistematis, terstruktur, berawalan kata kerja aktif ("Melaksanakan..."), menyelaraskan kegiatan dengan RHK dan Rencana Aksi tanpa simbol markdown.`;
+
+      const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [
+        { text: prompt },
+      ];
+      for (const r of validRows.slice(0, 4)) {
+        if (r.imagePreview && r.imagePreview.startsWith('data:image/') && r.imagePreview.includes(',')) {
+          const [meta, cleanBase64] = r.imagePreview.split(',');
+          const mimeMatch = meta.match(/:(.*?);/);
+          parts.push({
+            text: `Foto bukti untuk row_id="${r.id}":`,
+          });
+          parts.push({
+            inlineData: {
+              mimeType: mimeMatch ? mimeMatch[1] : 'image/jpeg',
+              data: cleanBase64,
+            },
+          });
+        }
+      }
+
+      const response = await generateGeminiWithRetry(ai, {
+        contents: { parts },
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              items: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    row_id: { type: Type.STRING },
+                    id_rhk: { type: Type.STRING },
+                    match_score: { type: Type.INTEGER },
+                    alasan_pencocokan: { type: Type.STRING },
+                    judul: { type: Type.STRING },
+                    deskripsi: { type: Type.STRING },
+                  },
+                  required: ['row_id', 'id_rhk', 'match_score', 'alasan_pencocokan', 'judul', 'deskripsi'],
+                },
+              },
+            },
+            required: ['items'],
+          },
+        },
+      });
+
+      const rawText = (response.text ?? '').trim();
+      const matchedItems = parseAiMatchBulkResponse(
+        rawText,
+        (rhkList || []) as MasterRHK[],
+        validRows.map((r) => ({ id: r.id, judul: String(r.judul || '') })),
+      );
+      res.json({ success: true, mode: 'gemini', data: { items: matchedItems } });
     } catch (error) {
       const formatted = formatGeminiFriendlyError(error);
       res.status(formatted.statusCode).json({

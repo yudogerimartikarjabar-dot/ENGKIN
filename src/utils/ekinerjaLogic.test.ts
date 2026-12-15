@@ -15,6 +15,7 @@ import {
   buildMergedSettingsDriveLinks,
   buildProgressiveCameraConstraints,
   buildRealisasiPhotoFields,
+  buildRhkAiCatalog,
   buildRhkExportRows,
   buildScopedUserBackupPayload,
   calculatePackageInvoicePricing,
@@ -28,6 +29,7 @@ import {
   computeRhkProgress,
   determineShift,
   expandBulkTargetDates,
+  extractExcelContextForRhk,
   extractGoogleDriveFolderId,
   extractUserScopedSettings,
   formatFinalReportTitle,
@@ -40,6 +42,7 @@ import {
   getEffectiveUserDriveLinks,
   getEffectiveUserSettings,
   getFirstAllowedTab,
+  getLocalTodayIso,
   getPaperDimensionsMm,
   getRealisasiPhotos,
   getShiftDefaultStartTime,
@@ -49,15 +52,20 @@ import {
   MENU_PERMISSION_OPTIONS,
   mergeImportedRhkList,
   normalizeGoogleDriveLink,
+  parseAiMatchBulkResponse,
+  parseAiMatchSingleResponse,
   parseBackupJsonSafely,
   parseDurationMinutesFromRange,
   parseImportedRhkEntries,
   parseTimeAndDurationFromAi,
   prepareSupabaseUserRows,
+  resolveMatchedRhkId,
   resolveNextActivitySchedule,
+  sanitizeAiPlainText,
   sanitizeAllowedMenus,
   sanitizeUserSettings,
   SESSION_IDLE_TIMEOUT_MS,
+  shiftIsoDateDays,
   sortRealisasiSequentially,
   summarizeUserBills,
   SUPABASE_RLS_FIX_SQL,
@@ -1379,6 +1387,103 @@ test('buildBulkRealisasiPayloads handles inside-shift chaining, Di Luar Shift ho
   assert.match(schemaText, /foto_list\s+JSONB\s+NOT NULL\s+DEFAULT/i);
   assert.match(schemaText, /ADD COLUMN IF NOT EXISTS foto_list JSONB/i);
 });
+
+test('getLocalTodayIso and shiftIsoDateDays compute calendar dates safely without UTC midnight drift', () => {
+  const sampleLocalDate = new Date(2026, 11, 14, 0, 15, 0); // Dec 14, 2026 00:15 local time
+  assert.equal(getLocalTodayIso(sampleLocalDate), '2026-12-14');
+
+  assert.equal(shiftIsoDateDays('2026-12-14', -1), '2026-12-13');
+  assert.equal(shiftIsoDateDays('2026-12-14', 1), '2026-12-15');
+  assert.equal(shiftIsoDateDays('2026-12-31', 1), '2027-01-01');
+  assert.equal(shiftIsoDateDays('2026-01-01', -1), '2025-12-31');
+  assert.equal(shiftIsoDateDays('invalid-date', 1), 'invalid-date');
+});
+
+test('buildRhkAiCatalog, extractExcelContextForRhk, resolveMatchedRhkId, and AI response parsers work cleanly', () => {
+  const rhkWithExcel: MasterRHK[] = [
+    sampleRhk[0],
+    {
+      ...sampleRhk[1],
+      Analisis_Excel_JSON: JSON.stringify({
+        fileName: 'rekap_uks_desember.xlsx',
+        totalRows: 24,
+        numericStats: [{ kolom: 'Kunjungan_UKS', total: 48, rataRata: 2, minimum: 1, maksimum: 5 }],
+        insight: 'Total 48 layanan kesehatan siswa tercatat selama bulan Desember.',
+      }),
+    },
+  ];
+
+  const catalog = buildRhkAiCatalog(rhkWithExcel);
+  assert.equal(catalog.length, 2);
+  assert.equal(catalog[0].Nomor_RHK, 1);
+  assert.match(catalog[1].Konteks_Data_Excel || '', /rekap_uks_desember\.xlsx/);
+  assert.match(extractExcelContextForRhk(rhkWithExcel[1].Analisis_Excel_JSON), /Kunjungan_UKS/);
+
+  // Ordinal IDs like "RHK 2" and case-insensitive IDs resolve cleanly
+  assert.equal(resolveMatchedRhkId('RHK 2', rhkWithExcel), 'RHK-002');
+  assert.equal(resolveMatchedRhkId('rhk-001', rhkWithExcel), 'RHK-001');
+  assert.equal(resolveMatchedRhkId('', rhkWithExcel, 'pemeriksaan kesehatan uks siswa'), 'RHK-002');
+
+  assert.equal(sanitizeAiPlainText('**Judul**\n# Heading\n> Kutipan'), 'Judul\nHeading\nKutipan');
+
+  const singleParsed = parseAiMatchSingleResponse(
+    `\`\`\`json
+    {
+      "id_rhk": "RHK-002",
+      "match_score": 96,
+      "alasan_pencocokan": "Kegiatan pemeriksaan kesehatan siswa selaras langsung dengan Rencana Aksi layanan UKS.",
+      "judul": "**Pemeriksaan Kesehatan Harian Siswa di UKS**",
+      "deskripsi": "Melaksanakan pemeriksaan kesehatan harian dan pencatatan kondisi siswa di UKS secara tertib.",
+      "tanggal": "2026-12-14",
+      "jam": "08.00 s/d 09.30",
+      "shift": "Pagi",
+      "kuantitas": 3
+    }
+    \`\`\``,
+    rhkWithExcel,
+  );
+  assert.equal(singleParsed.id_rhk, 'RHK-002');
+  assert.equal(singleParsed.match_score, 96);
+  assert.equal(singleParsed.judul, 'Pemeriksaan Kesehatan Harian Siswa di UKS');
+  assert.equal(singleParsed.tanggal, '2026-12-14');
+  assert.equal(singleParsed.jam, '08.00 s/d 09.30');
+  assert.equal(singleParsed.shift, 'Pagi');
+  assert.equal(singleParsed.kuantitas, 3);
+
+  const bulkParsed = parseAiMatchBulkResponse(
+    JSON.stringify({
+      items: [
+        {
+          row_id: 'BLK-2',
+          id_rhk: 'RHK-002',
+          match_score: 94,
+          alasan_pencocokan: 'Relevan dengan pemantauan kesehatan UKS.',
+          judul: 'Koordinasi Layanan UKS',
+          deskripsi: 'Melaksanakan koordinasi layanan kesehatan UKS bersama petugas medis.',
+        },
+        {
+          row_id: 'BLK-1',
+          id_rhk: 'RHK-001',
+          match_score: 91,
+          alasan_pencocokan: 'Sesuai Rencana Aksi apel pembinaan asrama.',
+          judul: 'Apel Pembinaan Kedisiplinan',
+          deskripsi: 'Melaksanakan apel pembinaan kedisiplinan kamar asrama secara terstruktur.',
+        },
+      ],
+    }),
+    rhkWithExcel,
+    [
+      { id: 'BLK-1', judul: 'apel pagi' },
+      { id: 'BLK-2', judul: 'cek uks' },
+    ],
+  );
+  assert.equal(bulkParsed.length, 2);
+  assert.equal(bulkParsed[0].row_id, 'BLK-1');
+  assert.equal(bulkParsed[0].id_rhk, 'RHK-001');
+  assert.equal(bulkParsed[1].row_id, 'BLK-2');
+  assert.equal(bulkParsed[1].id_rhk, 'RHK-002');
+});
+
 
 
 

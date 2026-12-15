@@ -18,6 +18,7 @@ import {
   canAccessMenu,
   computeRhkProgress,
   formatTanggalIndoShort,
+  getLocalTodayIso,
   getRealisasiPhotos,
   sortRealisasiSequentially,
 } from '../utils/ekinerjaLogic';
@@ -58,7 +59,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     realisasiList.filter((l) => l.ID_User === currentUser.ID_User),
   );
 
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = getLocalTodayIso();
   const [monitorDate, setMonitorDate] = useState<string>(() => {
     const hasToday = visibleLap.some((l) => l.Tanggal === todayIso);
     if (hasToday || !visibleLap.length) return todayIso;

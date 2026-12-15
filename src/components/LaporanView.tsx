@@ -4,6 +4,8 @@ import {
   Archive,
   CalendarDays,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Edit3,
   Eye,
@@ -39,8 +41,10 @@ import {
   formatPeriodeBulanTahun,
   formatTanggalIndoShort,
   getEffectiveUserDriveLinks,
+  getLocalTodayIso,
   getPaperDimensionsMm,
   getRealisasiPhotos,
+  shiftIsoDateDays,
   sortRealisasiSequentially,
 } from '../utils/ekinerjaLogic';
 import {
@@ -129,20 +133,17 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
   const myAttachments = attachments.filter((a) => a.ID_User === currentUser.ID_User);
   const myFinalized = finalizedReports.filter((f) => f.ID_User === currentUser.ID_User);
 
-  const todayIso = new Date().toISOString().slice(0, 10);
-  const defaultDate = myLap.some((l) => l.Tanggal === todayIso)
-    ? todayIso
-    : myLap[myLap.length - 1]?.Tanggal || todayIso;
+  const todayIso = getLocalTodayIso();
 
   const [reportMode, setReportMode] = useState<ReportDisplayMode>('per_rhk');
   const [filterRhk, setFilterRhk] = useState('ALL');
   const [filterBulan, setFilterBulan] = useState('ALL');
-  const [selectedDate, setSelectedDate] = useState<string>(defaultDate);
+  const [selectedDate, setSelectedDate] = useState<string>(() => todayIso);
   const [consolidatedYear, setConsolidatedYear] = useState<number>(() => {
-    const firstYear = myRhk[0]?.Periode_Tahun || Number(defaultDate.split('-')[0]);
+    const firstYear = myRhk[0]?.Periode_Tahun || Number(todayIso.split('-')[0]);
     return firstYear || new Date().getFullYear();
   });
-  const [filterSingleDay, setFilterSingleDay] = useState<boolean>(false);
+  const [filterSingleDay, setFilterSingleDay] = useState<boolean>(true);
   const [isEditMode, setIsEditMode] = useState<boolean>(false);
   const [showPaperPanel, setShowPaperPanel] = useState(false);
   const [uploadingDriveId, setUploadingDriveId] = useState<string | null>(null);
@@ -887,12 +888,121 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
           userId={currentUser.ID_User}
           realisasiList={realisasiList}
           selectedDate={selectedDate}
-          onDateChange={setSelectedDate}
+          onDateChange={(nextDate) => {
+            setSelectedDate(nextDate);
+            setFilterSingleDay(true);
+          }}
           onQuickAddActivity={canInput ? () => onSwitchTab('input') : undefined}
         />
 
         {/* Controls Bar */}
-        <div className="bg-white border border-slate-200 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="bg-white border border-slate-200 rounded-2xl p-3 space-y-2.5">
+          {reportMode !== 'periodic_consolidated' && (
+            <div
+              data-testid="report-date-navigator"
+              className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-100"
+            >
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="btn-report-prev-day"
+                  onClick={() => {
+                    setSelectedDate(shiftIsoDateDays(selectedDate, -1));
+                    setFilterSingleDay(true);
+                  }}
+                  className="px-2.5 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-800 inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Sebelumnya</span>
+                </button>
+
+                <label htmlFor="reportDateNavInput" className="sr-only">
+                  Pilih tanggal laporan
+                </label>
+                <input
+                  id="reportDateNavInput"
+                  data-testid="input-report-date-nav"
+                  type="date"
+                  value={selectedDate}
+                  onChange={(e) => {
+                    if (!e.target.value) return;
+                    setSelectedDate(e.target.value);
+                    setFilterSingleDay(true);
+                  }}
+                  className="px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-xs font-mono font-bold text-slate-900"
+                />
+
+                <button
+                  type="button"
+                  data-testid="btn-report-today"
+                  onClick={() => {
+                    setSelectedDate(todayIso);
+                    setFilterSingleDay(true);
+                  }}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold border cursor-pointer transition ${
+                    selectedDate === todayIso && filterSingleDay
+                      ? 'bg-blue-900 text-white border-blue-900'
+                      : 'bg-white text-blue-900 border-blue-300 hover:bg-blue-50'
+                  }`}
+                >
+                  Hari Ini
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="btn-report-next-day"
+                  onClick={() => {
+                    setSelectedDate(shiftIsoDateDays(selectedDate, 1));
+                    setFilterSingleDay(true);
+                  }}
+                  className="px-2.5 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-800 inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <span>Berikutnya</span>
+                  <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  data-testid="report-active-date-badge"
+                  className={`text-[11px] font-extrabold px-2.5 py-1 rounded-lg border font-mono ${
+                    !filterSingleDay && reportMode === 'per_rhk'
+                      ? 'bg-slate-100 text-slate-700 border-slate-300'
+                      : selectedDate === todayIso
+                        ? 'bg-emerald-50 text-emerald-900 border-emerald-200'
+                        : selectedDate < todayIso
+                          ? 'bg-amber-50 text-amber-900 border-amber-200'
+                          : 'bg-blue-50 text-blue-900 border-blue-200'
+                  }`}
+                >
+                  {!filterSingleDay && reportMode === 'per_rhk'
+                    ? 'Tampilan: Semua Tanggal'
+                    : `${
+                        selectedDate === todayIso
+                          ? 'Khusus Hari Ini'
+                          : selectedDate < todayIso
+                            ? 'Tanggal Sebelumnya'
+                            : 'Tanggal Ke Depan'
+                      } · ${formatTanggalIndoShort(selectedDate)} (${dailyCombinedActivities.length} Kegiatan)`}
+                </span>
+
+                {reportMode === 'per_rhk' && (
+                  <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      data-testid="checkbox-filter-single-day"
+                      checked={filterSingleDay}
+                      onChange={(e) => setFilterSingleDay(e.target.checked)}
+                      className="rounded"
+                    />
+                    <span>Filter 1 Tanggal</span>
+                  </label>
+                )}
+              </div>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
             <label htmlFor="reportModeSelect" className="sr-only">
               Mode Penyusunan Halaman Laporan
@@ -978,16 +1088,6 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
                     </option>
                   ))}
                 </select>
-
-                <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={filterSingleDay}
-                    onChange={(e) => setFilterSingleDay(e.target.checked)}
-                    className="rounded"
-                  />
-                  <span>Khusus Tgl {formatTanggalIndoShort(selectedDate)}</span>
-                </label>
               </>
             )}
 
@@ -1064,6 +1164,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
               <Printer className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Cetak</span>
             </button>
+          </div>
           </div>
         </div>
 
@@ -1221,6 +1322,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
                       type="button"
                       onClick={() => {
                         setSelectedDate(entry.dateIso);
+                        setFilterSingleDay(true);
                         setReportMode('daily_combined');
                       }}
                       className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-800 flex items-center gap-1 cursor-pointer"
@@ -1539,10 +1641,12 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
               return matchRhk && matchMonth && matchSingleDay;
             });
 
+            const [selYearStr, selMonthStr] = selectedDate.split('-');
             const periodeLabel = formatPeriodeBulanTahun(
               filterBulan,
-              rhkObj.Periode_Tahun,
+              (filterSingleDay ? Number(selYearStr) : undefined) || rhkObj.Periode_Tahun,
               lapRhk,
+              filterSingleDay ? selMonthStr : undefined,
             );
 
             return (
@@ -1619,7 +1723,9 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
                       {!lapRhk.length ? (
                         <tr>
                           <td colSpan={6} className="border border-slate-900 p-4 text-center text-slate-500">
-                            Belum ada kegiatan tercatat untuk RHK {rhkNumber} pada periode ini.
+                            {filterSingleDay
+                              ? `Belum ada kegiatan tercatat untuk RHK ${rhkNumber} pada tanggal ${formatTanggalIndoShort(selectedDate)}.`
+                              : `Belum ada kegiatan tercatat untuk RHK ${rhkNumber} pada periode ini.`}
                           </td>
                         </tr>
                       ) : (

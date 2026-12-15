@@ -13,6 +13,7 @@ import {
   computeDailyWorkSummary,
   formatPeriodeBulanTahun,
   formatTanggalIndoShort,
+  getLocalTodayIso,
   getPaperDimensionsMm,
   getRealisasiPhotos,
   sortRealisasiSequentially,
@@ -598,10 +599,12 @@ export function buildEkinerjaPdfDoc({
         return matchRhk && matchMonth && matchDay;
       });
 
+      const [selYearStr, selMonthStr] = selectedDate ? selectedDate.split('-') : [];
       const periodeLabel = formatPeriodeBulanTahun(
         filterBulan,
-        rhkObj.Periode_Tahun,
+        (selYearStr ? Number(selYearStr) : undefined) || rhkObj.Periode_Tahun,
         lapRhk,
+        selMonthStr,
       );
 
       let y = drawKopSurat(doc, settings, margin, widthMm, contentWidth);
@@ -649,7 +652,18 @@ export function buildEkinerjaPdfDoc({
               photos.length ? '' : 'Tidak ada foto',
             ];
           })
-        : [['-', '-', '-', '-', `Belum ada kegiatan tercatat untuk RHK ${rhkNumber} pada periode ini.`, '-']];
+        : [
+            [
+              '-',
+              selectedDate ? formatTanggalIndoShort(selectedDate) : '-',
+              '-',
+              '-',
+              selectedDate
+                ? `Belum ada kegiatan tercatat untuk RHK ${rhkNumber} pada tanggal ${formatTanggalIndoShort(selectedDate)}.`
+                : `Belum ada kegiatan tercatat untuk RHK ${rhkNumber} pada periode ini.`,
+              '-',
+            ],
+          ];
 
       const colNo = 9;
       const colTgl = 21;
@@ -729,7 +743,7 @@ export function buildEkinerjaPdfDoc({
           ID_Lampiran: `LEGACY-${rhkObj.ID_RHK}`,
           ID_User: currentUser.ID_User,
           ID_RHK: rhkObj.ID_RHK,
-          Tanggal: selectedDate || new Date().toISOString().slice(0, 10),
+          Tanggal: selectedDate || getLocalTodayIso(),
           File_Name: parsed.fileName,
           File_Type: 'excel',
           Mime_Type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',

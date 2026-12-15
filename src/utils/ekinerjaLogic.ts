@@ -2021,6 +2021,7 @@ export interface BulkActivityDraft {
   kuantitas: number;
   linkBukti: string;
   photos: string[];
+  aiMatchReason?: string;
 }
 
 function isValidIsoDate(iso: string): boolean {
@@ -2201,6 +2202,223 @@ export function buildBulkRealisasiPayloads(params: {
   }
 
   return results;
+}
+
+export function getLocalTodayIso(now: Date = new Date()): string {
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function shiftIsoDateDays(isoDate: string, deltaDays: number): string {
+  if (!isValidIsoDate(isoDate)) return isoDate;
+  const [y, m, d] = isoDate.split('-').map((n) => parseInt(n, 10));
+  const dt = new Date(Date.UTC(y, m - 1, d + Math.trunc(deltaDays)));
+  return dt.toISOString().slice(0, 10);
+}
+
+export interface RhkAiCandidate {
+  ID_RHK: string;
+  Nomor_RHK: number;
+  Jenis_RHK: 'Utama' | 'Tambahan';
+  Rencana_Hasil_Kerja: string;
+  Rencana_Aksi: string;
+  Target_Kuantitas: number;
+  Satuan: string;
+  Konteks_Data_Excel?: string;
+}
+
+export function extractExcelContextForRhk(analisisJson?: string): string {
+  const raw = String(analisisJson || '').trim();
+  if (!raw) return '';
+  try {
+    const parsed = JSON.parse(raw) as Partial<ExcelAnalysisData>;
+    const parts: string[] = [];
+    if (parsed.fileName) parts.push(`Berkas: ${parsed.fileName}`);
+    if (parsed.totalRows) parts.push(`${parsed.totalRows} baris`);
+    if (Array.isArray(parsed.numericStats) && parsed.numericStats.length) {
+      parts.push(
+        parsed.numericStats
+          .slice(0, 4)
+          .map((n) => `${n.kolom} (total ${n.total}, rerata ${n.rataRata})`)
+          .join('; '),
+      );
+    }
+    if (parsed.insight) parts.push(parsed.insight);
+    return parts.join(' | ').slice(0, 600);
+  } catch {
+    return raw.slice(0, 300);
+  }
+}
+
+export function buildRhkAiCatalog(rhkList: MasterRHK[]): RhkAiCandidate[] {
+  return (rhkList || []).map((r, idx) => ({
+    ID_RHK: r.ID_RHK,
+    Nomor_RHK: idx + 1,
+    Jenis_RHK: r.Jenis_RHK || 'Utama',
+    Rencana_Hasil_Kerja: r.Rencana_Hasil_Kerja || '',
+    Rencana_Aksi: r.Rencana_Aksi || '',
+    Target_Kuantitas: Number(r.Target_Kuantitas || 1),
+    Satuan: r.Satuan || 'Laporan',
+    Konteks_Data_Excel: extractExcelContextForRhk(r.Analisis_Excel_JSON),
+  }));
+}
+
+export function resolveMatchedRhkId(
+  aiIdRhk: string | undefined,
+  rhkList: MasterRHK[],
+  fallbackText = '',
+): string {
+  if (!rhkList.length) return '';
+  const cleanAiId = String(aiIdRhk || '').trim();
+  if (cleanAiId) {
+    const exact = rhkList.find((r) => r.ID_RHK === cleanAiId);
+    if (exact) return exact.ID_RHK;
+
+    const ci = rhkList.find((r) => r.ID_RHK.toLowerCase() === cleanAiId.toLowerCase());
+    if (ci) return ci.ID_RHK;
+
+    const ordinalMatch = cleanAiId.match(/^RHK\s*[-#]?\s*(\d+)$/i);
+    if (ordinalMatch) {
+      const idx = parseInt(ordinalMatch[1], 10) - 1;
+      if (idx >= 0 && idx < rhkList.length) return rhkList[idx].ID_RHK;
+    }
+
+    const textMatch = rhkList.find(
+      (r) => r.Rencana_Hasil_Kerja.toLowerCase().includes(cleanAiId.toLowerCase()),
+    );
+    if (textMatch) return textMatch.ID_RHK;
+  }
+
+  const best = matchBestRhk(fallbackText, rhkList);
+  return best?.ID_RHK || rhkList[0].ID_RHK;
+}
+
+export function sanitizeAiPlainText(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/\*\*(.*?)\*\*/g, '$1')
+    .replace(/__(.*?)__/g, '$1')
+    .replace(/^[#>*]+\s+/gm, '')
+    .replace(/\s+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function stripJsonCodeFences(rawText: string): string {
+  const trimmed = String(rawText || '').trim();
+  const fenceMatch = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  if (fenceMatch?.[1]) return fenceMatch[1].trim();
+  return trimmed;
+}
+
+export interface AiMatchSingleResult {
+  id_rhk: string;
+  judul: string;
+  deskripsi: string;
+  alasan_pencocokan: string;
+  match_score: number;
+  tanggal: string;
+  jam: string;
+  shift: ShiftKerja | '';
+  kuantitas: number;
+}
+
+export function parseAiMatchSingleResponse(
+  rawText: string,
+  rhkList: MasterRHK[],
+  fallbackText = '',
+): AiMatchSingleResult {
+  const parsed = JSON.parse(stripJsonCodeFences(rawText)) as Record<string, unknown>;
+  const judul = sanitizeAiPlainText(parsed.judul || fallbackText || 'Pelaksanaan Kegiatan Kedinasan');
+  const deskripsi = sanitizeAiPlainText(parsed.deskripsi);
+  const alasan = sanitizeAiPlainText(
+    parsed.alasan_pencocokan || 'Diselaraskan dengan substansi RHK dan Rencana Aksi terkait.',
+  );
+  const idRhk = resolveMatchedRhkId(
+    typeof parsed.id_rhk === 'string' ? parsed.id_rhk : undefined,
+    rhkList,
+    `${judul} ${deskripsi} ${fallbackText}`,
+  );
+  const rawScore = Number(parsed.match_score);
+  const matchScore = Number.isFinite(rawScore)
+    ? Math.max(0, Math.min(100, Math.round(rawScore)))
+    : 90;
+
+  const rawDate = String(parsed.tanggal || '').trim();
+  const tanggal = isValidIsoDate(rawDate) ? rawDate : '';
+  const rawJam = String(parsed.jam || '').trim();
+  const jam = parseTimeAndDurationFromAi(rawJam) ? rawJam : '';
+  const rawShift = String(parsed.shift || '').trim();
+  const shift: ShiftKerja | '' =
+    rawShift === 'Pagi' ||
+    rawShift === 'Siang' ||
+    rawShift === 'Malam' ||
+    rawShift === 'Di Luar Shift'
+      ? rawShift
+      : '';
+  const rawQty = Number(parsed.kuantitas);
+  const kuantitas = Number.isFinite(rawQty) && rawQty >= 1 ? Math.round(rawQty) : 1;
+
+  return {
+    id_rhk: idRhk,
+    judul,
+    deskripsi,
+    alasan_pencocokan: alasan,
+    match_score: matchScore,
+    tanggal,
+    jam,
+    shift,
+    kuantitas,
+  };
+}
+
+export interface AiMatchBulkItemResult {
+  row_id: string;
+  id_rhk: string;
+  judul: string;
+  deskripsi: string;
+  alasan_pencocokan: string;
+  match_score: number;
+}
+
+export function parseAiMatchBulkResponse(
+  rawText: string,
+  rhkList: MasterRHK[],
+  inputRows: Array<{ id: string; judul: string }>,
+): AiMatchBulkItemResult[] {
+  const parsed = JSON.parse(stripJsonCodeFences(rawText)) as {
+    items?: Array<Record<string, unknown>>;
+  };
+  const items = Array.isArray(parsed?.items) ? parsed.items : [];
+
+  return inputRows.map((row, idx) => {
+    const matched =
+      items.find((it) => String(it?.row_id || '') === row.id) || items[idx] || {};
+    const judul = sanitizeAiPlainText(matched.judul || row.judul || 'Kegiatan Kedinasan');
+    const deskripsi = sanitizeAiPlainText(matched.deskripsi);
+    const alasan = sanitizeAiPlainText(
+      matched.alasan_pencocokan || 'Dicocokkan dengan indikator RHK dan Rencana Aksi terkait.',
+    );
+    const idRhk = resolveMatchedRhkId(
+      typeof matched.id_rhk === 'string' ? matched.id_rhk : undefined,
+      rhkList,
+      `${judul} ${deskripsi} ${row.judul}`,
+    );
+    const rawScore = Number(matched.match_score);
+    const matchScore = Number.isFinite(rawScore)
+      ? Math.max(0, Math.min(100, Math.round(rawScore)))
+      : 90;
+
+    return {
+      row_id: row.id,
+      id_rhk: idRhk,
+      judul,
+      deskripsi,
+      alasan_pencocokan: alasan,
+      match_score: matchScore,
+    };
+  });
 }
 
 
