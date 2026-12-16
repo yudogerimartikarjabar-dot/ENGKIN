@@ -1425,7 +1425,9 @@ BEGIN
       tbl
     );
   END LOOP;
-END $$;`;
+END $$;
+
+NOTIFY pgrst, 'reload schema';`;
 
 export interface SupabaseUserUpsertRow {
   id_user: string;

@@ -1836,13 +1836,40 @@ test('offline storage sync queue persists edits across failed network and flushe
   }
 });
 
+test('updated supabase/schema.sql covers all 8 tables, full ALTER TABLE migrations, legacy foto_list backfill, and PostgREST schema reload', () => {
+  const schemaText = fs.readFileSync(path.resolve(process.cwd(), 'supabase', 'schema.sql'), 'utf8');
 
+  for (const tbl of SUPABASE_SCHEMA_TABLES) {
+    assert.ok(
+      new RegExp(`CREATE TABLE IF NOT EXISTS public\\.${tbl.tableName}\\b`, 'i').test(schemaText),
+      `Missing CREATE TABLE IF NOT EXISTS for ${tbl.tableName}`,
+    );
+    assert.ok(
+      new RegExp(`ALTER TABLE public\\.${tbl.tableName}\\b`, 'i').test(schemaText),
+      `Missing idempotent ALTER TABLE migration for ${tbl.tableName}`,
+    );
+  }
 
+  // Critical columns across recent updates
+  const requiredFragments = [
+    /ADD COLUMN IF NOT EXISTS allowed_menus JSONB/i,
+    /ADD COLUMN IF NOT EXISTS google_drive_links JSONB/i,
+    /ADD COLUMN IF NOT EXISTS active_drive_id TEXT/i,
+    /ADD COLUMN IF NOT EXISTS user_settings JSONB/i,
+    /ADD COLUMN IF NOT EXISTS analisis_excel_json TEXT/i,
+    /ADD COLUMN IF NOT EXISTS foto_list JSONB/i,
+    /ADD COLUMN IF NOT EXISTS id_rhk TEXT/i,
+    /ADD COLUMN IF NOT EXISTS drive_target_label TEXT/i,
+    /ADD COLUMN IF NOT EXISTS geotag_logo_base64 TEXT/i,
+    /ADD COLUMN IF NOT EXISTS metode_bayar TEXT/i,
+    /ADD COLUMN IF NOT EXISTS balasan_admin TEXT/i,
+    /UPDATE public\.ekinerja_realisasi\s+SET foto_list = jsonb_build_array\(foto_base64_atau_url\)/i,
+    /NOTIFY pgrst,\s*'reload schema';/i,
+  ];
 
+  for (const pattern of requiredFragments) {
+    assert.match(schemaText, pattern);
+  }
 
-
-
-
-
-
-
+  assert.match(SUPABASE_RLS_FIX_SQL, /NOTIFY pgrst,\s*'reload schema';/i);
+});

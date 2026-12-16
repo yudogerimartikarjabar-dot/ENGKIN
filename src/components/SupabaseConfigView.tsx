@@ -87,7 +87,7 @@ export const SupabaseConfigView: React.FC<SupabaseConfigViewProps> = ({
       });
       const data = (await res.json()) as SupabaseDiagnosticsResponse;
       setDiagnostics(data);
-      if (data.schemaSql) {
+      if (data.schemaSql && !data.schemaSql.startsWith('-- Skrip supabase/schema.sql tidak ditemukan')) {
         setSchemaSql(data.schemaSql);
       }
       if (notifyOnSuccess) {
@@ -618,12 +618,17 @@ export const SupabaseConfigView: React.FC<SupabaseConfigViewProps> = ({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
           <div className="flex items-start gap-2.5">
             <Code2 className="w-5 h-5 text-blue-900 shrink-0 mt-0.5" aria-hidden="true" />
-            <div>
-              <h3 className="text-sm font-extrabold text-slate-900">
-                Skrip SQL Skema Database Supabase (Diperbarui &amp; Aman Migrasi)
-              </h3>
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-extrabold text-slate-900">
+                  Skrip SQL Skema Database Supabase (Diperbarui &amp; Aman Migrasi)
+                </h3>
+                <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-blue-50 text-blue-900 border border-blue-200">
+                  8 Tabel &middot; Migrasi Aman &middot; Reload Cache
+                </span>
+              </div>
               <p className="text-xs text-slate-500">
-                Memuat 8 tabel lengkap (termasuk kolom dokumentasi multi-foto <code>foto_list</code>, isolasi Kop Surat &amp; pengaturan per user <code>user_settings</code>, Geotag Kamera, Multi-Link Google Drive, Billing/Invoice, dan klausa ALTER TABLE aman untuk database yang sudah ada).
+                Memuat skema lengkap 8 tabel termasuk migrasi <code>ALTER TABLE IF NOT EXISTS</code> untuk semua tabel, isolasi Kop Surat &amp; pengaturan per akun (<code>user_settings</code>), pembatasan menu (<code>allowed_menus</code>), multi-foto dokumentasi (<code>foto_list</code>), Multi-Drive, Geotag, kebijakan RLS, serta <code>NOTIFY pgrst</code> agar cache Supabase langsung diperbarui.
               </p>
             </div>
           </div>

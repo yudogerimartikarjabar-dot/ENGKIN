@@ -1,6 +1,11 @@
--- Skema Tabel Supabase untuk E-Kinerja & SKP Digital
--- Jalankan skrip ini pada SQL Editor di dashboard proyek Supabase Anda.
+-- ============================================================================
+-- Skema Tabel & Migrasi Supabase untuk E-Kinerja & SKP Digital (Versi Terbaru)
+-- Aman dijalankan ulang (Idempotent) pada SQL Editor Supabase tanpa menghapus data lama.
+-- Mencakup: 8 Tabel Utama, Isolasi user_settings & allowed_menus, Multi-Foto (foto_list),
+-- Multi-Drive, Geotag Kamera, Indeks Performa, RLS Policies, dan Reload Schema Cache.
+-- ============================================================================
 
+-- 1. PEMBUATAN 8 TABEL UTAMA
 CREATE TABLE IF NOT EXISTS public.ekinerja_users (
   id_user TEXT PRIMARY KEY,
   username TEXT UNIQUE NOT NULL,
@@ -150,9 +155,11 @@ CREATE TABLE IF NOT EXISTS public.ekinerja_messages (
 );
 
 -- ============================================================================
--- MIGRASI / PENYESUAIAN KOLOM BARU (Aman dijalankan ulang pada database lama)
+-- 2. MIGRASI / PENYESUAIAN KOLOM BARU PADA SELURUH 8 TABEL (Aman dijalankan ulang)
 -- ============================================================================
 ALTER TABLE public.ekinerja_users
+  ADD COLUMN IF NOT EXISTS password_hash TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'Pegawai',
   ADD COLUMN IF NOT EXISTS email TEXT NOT NULL DEFAULT '',
   ADD COLUMN IF NOT EXISTS expires_at TEXT NOT NULL DEFAULT '2027-01-10',
   ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE,
@@ -160,19 +167,51 @@ ALTER TABLE public.ekinerja_users
   ADD COLUMN IF NOT EXISTS allowed_menus JSONB DEFAULT NULL,
   ADD COLUMN IF NOT EXISTS google_drive_links JSONB NOT NULL DEFAULT '[]'::jsonb,
   ADD COLUMN IF NOT EXISTS active_drive_id TEXT NOT NULL DEFAULT '',
-  ADD COLUMN IF NOT EXISTS user_settings JSONB NOT NULL DEFAULT '{}'::jsonb;
+  ADD COLUMN IF NOT EXISTS user_settings JSONB NOT NULL DEFAULT '{}'::jsonb,
+  ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+
+ALTER TABLE public.ekinerja_rhk
+  ADD COLUMN IF NOT EXISTS periode_tahun INTEGER NOT NULL DEFAULT 2026,
+  ADD COLUMN IF NOT EXISTS jenis_rhk TEXT NOT NULL DEFAULT 'Utama',
+  ADD COLUMN IF NOT EXISTS rencana_aksi TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS target_kuantitas INTEGER NOT NULL DEFAULT 1,
+  ADD COLUMN IF NOT EXISTS satuan TEXT NOT NULL DEFAULT 'Laporan',
+  ADD COLUMN IF NOT EXISTS analisis_excel_json TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 
 ALTER TABLE public.ekinerja_realisasi
+  ADD COLUMN IF NOT EXISTS deskripsi_ai TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS kuantitas_realisasi INTEGER NOT NULL DEFAULT 1,
+  ADD COLUMN IF NOT EXISTS link_bukti TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS foto_base64_atau_url TEXT NOT NULL DEFAULT '',
   ADD COLUMN IF NOT EXISTS foto_list JSONB NOT NULL DEFAULT '[]'::jsonb,
+  ADD COLUMN IF NOT EXISTS status_verifikasi TEXT NOT NULL DEFAULT 'Selesai',
   ADD COLUMN IF NOT EXISTS jam_kegiatan TEXT NOT NULL DEFAULT '',
   ADD COLUMN IF NOT EXISTS shift_kerja TEXT NOT NULL DEFAULT 'Pagi',
-  ADD COLUMN IF NOT EXISTS urutan INTEGER NOT NULL DEFAULT 1;
+  ADD COLUMN IF NOT EXISTS urutan INTEGER NOT NULL DEFAULT 1,
+  ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+
+ALTER TABLE public.ekinerja_attachments
+  ADD COLUMN IF NOT EXISTS id_rhk TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS mime_type TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS ringkasan_akademis TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS temuan_utama JSONB NOT NULL DEFAULT '[]'::jsonb,
+  ADD COLUMN IF NOT EXISTS rekomendasi TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS preview_data_url TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS excel_data JSONB,
+  ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 
 ALTER TABLE public.ekinerja_finalized_reports
+  ADD COLUMN IF NOT EXISTS total_menit_kerja INTEGER NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS drive_target_label TEXT NOT NULL DEFAULT '',
-  ADD COLUMN IF NOT EXISTS drive_folder_url TEXT NOT NULL DEFAULT '';
+  ADD COLUMN IF NOT EXISTS drive_folder_url TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 
 ALTER TABLE public.ekinerja_settings
+  ADD COLUMN IF NOT EXISTS alamat_kop TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS logo_kiri_base64 TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS logo_kanan_base64 TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS tempat_ttd TEXT NOT NULL DEFAULT 'Kabupaten Bandung',
   ADD COLUMN IF NOT EXISTS paper_size TEXT NOT NULL DEFAULT 'A4',
   ADD COLUMN IF NOT EXISTS paper_orientation TEXT NOT NULL DEFAULT 'portrait',
   ADD COLUMN IF NOT EXISTS paper_margin_mm INTEGER NOT NULL DEFAULT 15,
@@ -194,19 +233,53 @@ ALTER TABLE public.ekinerja_settings
   ADD COLUMN IF NOT EXISTS geotag_show_coords BOOLEAN NOT NULL DEFAULT TRUE,
   ADD COLUMN IF NOT EXISTS geotag_show_timestamp BOOLEAN NOT NULL DEFAULT TRUE,
   ADD COLUMN IF NOT EXISTS google_drive_links JSONB NOT NULL DEFAULT '[]'::jsonb,
-  ADD COLUMN IF NOT EXISTS active_drive_id TEXT NOT NULL DEFAULT '';
+  ADD COLUMN IF NOT EXISTS active_drive_id TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 
--- Indeks Performa Kueri
+ALTER TABLE public.ekinerja_orders
+  ADD COLUMN IF NOT EXISTS unit_kerja TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS metode_bayar TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS bukti_catatan TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS tanggal_bayar TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+
+ALTER TABLE public.ekinerja_messages
+  ADD COLUMN IF NOT EXISTS id_order_terkait TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS balasan_admin TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS dibalas_oleh TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS dibalas_pada TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS status_pesan TEXT NOT NULL DEFAULT 'Terkirim',
+  ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+
+-- Normalisasi aman data lama (tidak menghapus data apa pun)
+UPDATE public.ekinerja_users
+SET user_settings = '{}'::jsonb
+WHERE user_settings IS NULL;
+
+UPDATE public.ekinerja_users
+SET google_drive_links = '[]'::jsonb
+WHERE google_drive_links IS NULL;
+
+UPDATE public.ekinerja_realisasi
+SET foto_list = jsonb_build_array(foto_base64_atau_url)
+WHERE (foto_list IS NULL OR foto_list = '[]'::jsonb)
+  AND COALESCE(foto_base64_atau_url, '') <> '';
+
+-- ============================================================================
+-- 3. INDEKS PERFORMA KUERI
+-- ============================================================================
+CREATE INDEX IF NOT EXISTS idx_ekinerja_users_username ON public.ekinerja_users(username);
 CREATE INDEX IF NOT EXISTS idx_ekinerja_rhk_user ON public.ekinerja_rhk(id_user);
 CREATE INDEX IF NOT EXISTS idx_ekinerja_realisasi_user_rhk ON public.ekinerja_realisasi(id_user, id_rhk);
 CREATE INDEX IF NOT EXISTS idx_ekinerja_realisasi_tanggal ON public.ekinerja_realisasi(id_user, tanggal);
 CREATE INDEX IF NOT EXISTS idx_ekinerja_attachments_user ON public.ekinerja_attachments(id_user);
 CREATE INDEX IF NOT EXISTS idx_ekinerja_finalized_user ON public.ekinerja_finalized_reports(id_user, tanggal);
 CREATE INDEX IF NOT EXISTS idx_ekinerja_orders_user ON public.ekinerja_orders(id_user);
+CREATE INDEX IF NOT EXISTS idx_ekinerja_orders_invoice ON public.ekinerja_orders(nomor_invoice);
 CREATE INDEX IF NOT EXISTS idx_ekinerja_messages_user ON public.ekinerja_messages(id_user);
 
 -- ============================================================================
--- 3. IZIN AKSES & KEBIJAKAN RLS (Wajib dijalankan agar Publishable/Anon Key bisa baca & tulis)
+-- 4. IZIN AKSES & KEBIJAKAN RLS (Wajib dijalankan agar Publishable/Anon Key bisa baca & tulis)
 -- ============================================================================
 GRANT USAGE ON SCHEMA public TO anon, authenticated;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO anon, authenticated;
@@ -252,3 +325,7 @@ DROP POLICY IF EXISTS "ekinerja_app_access_settings" ON public.ekinerja_settings
 CREATE POLICY "ekinerja_app_access_settings" ON public.ekinerja_settings
   FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
 
+-- ============================================================================
+-- 5. SEGARKAN CACHE SKEMA API POSTGREST SEGERA SETELAH MIGRASI
+-- ============================================================================
+NOTIFY pgrst, 'reload schema';

@@ -1469,10 +1469,19 @@ export async function getSupabaseConnectionDiagnostics(): Promise<SupabaseDiagno
       writeAllowed = false;
     }
 
-    const [colSettingsProbe, colFinalProbe, colUsersProbe, colRealisasiProbe] = await Promise.all([
+    const [
+      colSettingsProbe,
+      colFinalProbe,
+      colUsersProbe,
+      colRealisasiProbe,
+      colRhkProbe,
+      colAttachProbe,
+      colOrdersProbe,
+      colMsgProbe,
+    ] = await Promise.all([
       client
         .from('ekinerja_settings')
-        .select('geotag_label, google_drive_links, supabase_auto_sync')
+        .select('geotag_label, geotag_logo_base64, google_drive_links, active_drive_id, supabase_auto_sync, paper_size, office_contact_name, payment_bank_name, monthly_price_idr')
         .limit(1),
       client
         .from('ekinerja_finalized_reports')
@@ -1484,14 +1493,30 @@ export async function getSupabaseConnectionDiagnostics(): Promise<SupabaseDiagno
         .limit(1),
       client
         .from('ekinerja_realisasi')
-        .select('foto_list')
+        .select('foto_list, jam_kegiatan, shift_kerja, urutan')
+        .limit(1),
+      client
+        .from('ekinerja_rhk')
+        .select('analisis_excel_json, rencana_aksi')
+        .limit(1),
+      client
+        .from('ekinerja_attachments')
+        .select('id_rhk, mime_type, temuan_utama, excel_data')
+        .limit(1),
+      client
+        .from('ekinerja_orders')
+        .select('unit_kerja, metode_bayar, bukti_catatan, tanggal_bayar')
+        .limit(1),
+      client
+        .from('ekinerja_messages')
+        .select('id_order_terkait, balasan_admin, dibalas_oleh, status_pesan')
         .limit(1),
     ]);
     if (
       colSettingsProbe.error &&
       classifySupabaseSchemaColumnError(colSettingsProbe.error.code, colSettingsProbe.error.message)
     ) {
-      missingColumns.push('ekinerja_settings (geotag/drive/sync)');
+      missingColumns.push('ekinerja_settings (geotag/drive/paper/billing)');
     }
     if (
       colFinalProbe.error &&
@@ -1509,7 +1534,31 @@ export async function getSupabaseConnectionDiagnostics(): Promise<SupabaseDiagno
       colRealisasiProbe.error &&
       classifySupabaseSchemaColumnError(colRealisasiProbe.error.code, colRealisasiProbe.error.message)
     ) {
-      missingColumns.push('ekinerja_realisasi (foto_list)');
+      missingColumns.push('ekinerja_realisasi (foto_list/jam_kegiatan/shift_kerja/urutan)');
+    }
+    if (
+      colRhkProbe.error &&
+      classifySupabaseSchemaColumnError(colRhkProbe.error.code, colRhkProbe.error.message)
+    ) {
+      missingColumns.push('ekinerja_rhk (analisis_excel_json/rencana_aksi)');
+    }
+    if (
+      colAttachProbe.error &&
+      classifySupabaseSchemaColumnError(colAttachProbe.error.code, colAttachProbe.error.message)
+    ) {
+      missingColumns.push('ekinerja_attachments (id_rhk/mime_type/temuan_utama/excel_data)');
+    }
+    if (
+      colOrdersProbe.error &&
+      classifySupabaseSchemaColumnError(colOrdersProbe.error.code, colOrdersProbe.error.message)
+    ) {
+      missingColumns.push('ekinerja_orders (unit_kerja/metode_bayar/bukti_catatan/tanggal_bayar)');
+    }
+    if (
+      colMsgProbe.error &&
+      classifySupabaseSchemaColumnError(colMsgProbe.error.code, colMsgProbe.error.message)
+    ) {
+      missingColumns.push('ekinerja_messages (id_order_terkait/balasan_admin/status_pesan)');
     }
   }
 
